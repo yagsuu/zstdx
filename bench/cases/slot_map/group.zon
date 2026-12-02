@@ -1,0 +1,4 @@
+.{
+    .id = "slot_map",
+    .description = "Direct-slot generational handle workloads",
+}

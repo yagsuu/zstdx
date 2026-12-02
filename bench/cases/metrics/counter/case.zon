@@ -1,0 +1,13 @@
+.{
+    .cases = .{
+        .{
+            .id = "counter",
+            .declaration = "Counter",
+            .version = 5,
+            .description = "Add deterministic u16-range amounts to a stdx u64 counter.",
+            .timing = "Reset counter and add prepared values; allocation and validation excluded.",
+            .element_type = "u64",
+            .sizes = .{ 16, 1024, 65536 },
+        },
+    },
+}

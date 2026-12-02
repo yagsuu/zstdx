@@ -1,0 +1,37 @@
+//! x86_64 paging data formats and read-only walker.
+
+const address = @import("paging/address.zig");
+const table = @import("paging/table.zig");
+
+pub const walk = @import("paging/walk.zig");
+
+pub const Mode = address.Mode;
+pub const Level = table.Level;
+pub const Index = table.Index;
+pub const LinearAddr = address.LinearAddr;
+pub const PhysWidth = table.PhysWidth;
+
+pub const PhysAddr = address.PhysAddr;
+pub const Phys4K = address.Phys4K;
+pub const Phys2M = address.Phys2M;
+pub const Phys1G = address.Phys1G;
+
+pub const PML5 = table.PML5;
+pub const PML4 = table.PML4;
+pub const PDPT = table.PDPT;
+pub const PD = table.PD;
+pub const PT = table.PT;
+
+pub const Entry = table.Entry;
+pub const TableFlags = table.TableFlags;
+pub const PageFlags = table.PageFlags;
+pub const PageFrame = table.PageFrame;
+pub const PageAttributes = table.PageAttributes;
+
+pub const Walker = walk.Walker;
+
+test {
+    _ = address.unit;
+    _ = table.unit;
+    _ = walk.unit;
+}

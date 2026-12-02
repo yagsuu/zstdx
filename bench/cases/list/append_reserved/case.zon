@@ -1,0 +1,13 @@
+.{
+    .cases = .{
+        .{
+            .id = "append_reserved",
+            .declaration = "AppendReserved",
+            .version = 4,
+            .description = "Append deterministic u64 values one at a time into an exactly reserved list.",
+            .timing = "Clear and append to reserved storage; allocation and validation excluded.",
+            .element_type = "u64",
+            .sizes = .{ 16, 1024, 65536 },
+        },
+    },
+}

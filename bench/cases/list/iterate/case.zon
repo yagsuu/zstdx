@@ -1,0 +1,13 @@
+.{
+    .cases = .{
+        .{
+            .id = "iterate",
+            .declaration = "Iterate",
+            .version = 3,
+            .description = "Iterate over deterministic u64 values in a prefilled list and compute their wrapping sum.",
+            .timing = "Traverse initialized elements and accumulate checksum; allocation and validation excluded.",
+            .element_type = "u64",
+            .sizes = .{ 16, 1024, 65536 },
+        },
+    },
+}

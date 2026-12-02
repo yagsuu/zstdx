@@ -1,0 +1,4 @@
+.{
+    .id = "swiss_hash_map",
+    .description = "Identical integer hash-map workloads for stdx and Zig std",
+}

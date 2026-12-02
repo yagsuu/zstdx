@@ -1,0 +1,19 @@
+//! Architecture-specific primitives.
+
+pub const x86_64 = @import("x86_64.zig");
+
+test {
+    _ = @import("x86_64/privilege.zig").unit;
+    _ = @import("x86_64/paging.zig");
+    _ = @import("x86_64/cpuid.zig").unit;
+    _ = @import("x86_64/cache.zig").unit;
+    _ = @import("x86_64/descriptors.zig").unit;
+    _ = @import("x86_64/irq.zig").unit;
+    _ = @import("x86_64/register/control.zig").unit;
+    _ = @import("x86_64/register/debug.zig").unit;
+    _ = @import("x86_64/register/descriptor.zig").unit;
+    _ = @import("x86_64/register/efer.zig").unit;
+    _ = @import("x86_64/register/rflags.zig").unit;
+    _ = @import("x86_64/register/segment.zig").unit;
+    _ = @import("x86_64/vmx.zig").unit;
+}

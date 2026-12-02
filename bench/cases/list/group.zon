@@ -1,0 +1,4 @@
+.{
+    .id = "list",
+    .description = "List workloads",
+}

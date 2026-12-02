@@ -1,0 +1,4 @@
+.{
+    .id = "sparse_set",
+    .description = "Dense/sparse integer membership workloads",
+}
