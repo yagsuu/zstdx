@@ -1,15 +1,26 @@
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 const Allocator = std.mem.Allocator;
 
+fn HashContextContract(comptime K: type) type {
+    return contract.Contract("hash context", .{ .declarations = .{
+        .hash = fn (contract.Self, K) u64,
+        .eql = fn (contract.Self, K, K) bool,
+    } });
+}
+
 pub fn SwissHashMap(comptime K: type, comptime V: type, comptime Context: type) type {
+    HashContextContract(K).require(Context);
+
     return struct {
         const alignment = @max(@alignOf(K), @alignOf(V));
 
         pub const KeyValue = struct { key: K, value: V };
         pub const Entry = struct { key: *const K, value: *const V };
         pub const EntryMut = struct { key: *const K, value: *V };
-        pub const GetOrPutResult = struct { found_existing: bool, key: *const K, value: *V };
+        pub const GetOrInsertResult = struct { found: bool, key: *const K, value: *V };
 
         pub const Iterator = struct {
             map: *const Unmanaged,
@@ -95,16 +106,16 @@ pub fn SwissHashMap(comptime K: type, comptime V: type, comptime Context: type) 
                 return &self.values()[result];
             }
 
-            pub fn put(self: *Self, allocator: Allocator, key: K, value: V) Allocator.Error!void {
-                const entry = try self.getOrPut(allocator, key);
-                entry.value.* = value;
+            pub fn insert(self: *Self, allocator: Allocator, key: K, value: V) Allocator.Error!?V {
+                const entry = try self.getOrInsert(allocator, key);
+                return replace(entry, value);
             }
 
-            pub fn getOrPut(self: *Self, allocator: Allocator, key: K) Allocator.Error!GetOrPutResult {
+            pub fn getOrInsert(self: *Self, allocator: Allocator, key: K) Allocator.Error!GetOrInsertResult {
                 const hash = self.context.hash(key);
                 switch (Impl.search(true, K, V, Context, self, key, hash)) {
                     .found => |index| return .{
-                        .found_existing = true,
+                        .found = true,
                         .key = &self.keys()[index],
                         .value = &self.values()[index],
                     },
@@ -115,7 +126,7 @@ pub fn SwissHashMap(comptime K: type, comptime V: type, comptime Context: type) 
 
                         Impl.insertAt(K, V, Context, self, index, key, hash);
                         return .{
-                            .found_existing = false,
+                            .found = false,
                             .key = &self.keys()[index],
                             .value = &self.values()[index],
                         };
@@ -124,16 +135,26 @@ pub fn SwissHashMap(comptime K: type, comptime V: type, comptime Context: type) 
                 }
             }
 
-            pub fn putAssumeCapacity(self: *Self, key: K, value: V) void {
-                const entry = self.getOrPutAssumeCapacity(key);
-                entry.value.* = value;
+            pub fn insertAssumeCapacity(self: *Self, key: K, value: V) ?V {
+                return replace(self.getOrInsertAssumeCapacity(key), value);
             }
 
-            pub fn getOrPutAssumeCapacity(self: *Self, key: K) GetOrPutResult {
+            fn replace(entry: GetOrInsertResult, value: V) ?V {
+                if (entry.found) {
+                    const previous = entry.value.*;
+                    entry.value.* = value;
+                    return previous;
+                }
+
+                entry.value.* = value;
+                return null;
+            }
+
+            pub fn getOrInsertAssumeCapacity(self: *Self, key: K) GetOrInsertResult {
                 const hash = self.context.hash(key);
                 switch (Impl.search(true, K, V, Context, self, key, hash)) {
                     .found => |index| return .{
-                        .found_existing = true,
+                        .found = true,
                         .key = &self.keys()[index],
                         .value = &self.values()[index],
                     },
@@ -141,7 +162,7 @@ pub fn SwissHashMap(comptime K: type, comptime V: type, comptime Context: type) 
                         std.debug.assert(self.remaining() > 0);
                         Impl.insertAt(K, V, Context, self, index, key, hash);
                         return .{
-                            .found_existing = false,
+                            .found = false,
                             .key = &self.keys()[index],
                             .value = &self.values()[index],
                         };
@@ -262,13 +283,13 @@ pub fn SwissHashMap(comptime K: type, comptime V: type, comptime Context: type) 
                 allocator: Allocator,
                 key: K,
                 hash: u64,
-            ) Allocator.Error!GetOrPutResult {
+            ) Allocator.Error!GetOrInsertResult {
                 @branchHint(.cold);
                 try self.ensureUnusedCapacity(allocator, 1);
                 const index = Impl.emptyIndex(self.allocation, self.slot_count, hash);
                 Impl.insertAt(K, V, Context, self, index, key, hash);
                 return .{
-                    .found_existing = false,
+                    .found = false,
                     .key = &self.keys()[index],
                     .value = &self.values()[index],
                 };
@@ -626,7 +647,7 @@ pub const unit = struct {
         defer map.deinit(allocator);
 
         for (0..40) |key| {
-            try map.put(allocator, key, key * 3);
+            _ = try map.insert(allocator, key, key * 3);
         }
 
         for (0..20) |key| {
@@ -647,31 +668,31 @@ pub const unit = struct {
 
         try map.ensureUnusedCapacity(testing.allocator, 10);
 
-        const empty = map.getOrPutAssumeCapacity(0);
-        try testing.expect(!empty.found_existing);
+        const empty = map.getOrInsertAssumeCapacity(0);
+        try testing.expect(!empty.found);
         empty.value.* = 10;
 
         const unused = map.remaining();
 
         _ = map.remove(0);
 
-        const deleted = map.getOrPutAssumeCapacity(0);
-        try testing.expect(!deleted.found_existing);
+        const deleted = map.getOrInsertAssumeCapacity(0);
+        try testing.expect(!deleted.found);
         deleted.value.* = 20;
 
         try testing.expectEqual(unused, map.remaining());
 
-        const existing = map.getOrPutAssumeCapacity(0);
-        try testing.expect(existing.found_existing);
+        const existing = map.getOrInsertAssumeCapacity(0);
+        try testing.expect(existing.found);
         try testing.expectEqual(@as(u64, 20), existing.value.*);
         try testing.expectEqual(unused, map.remaining());
 
-        map.putAssumeCapacity(1, 30);
+        _ = map.insertAssumeCapacity(1, 30);
         const after_empty = map.remaining();
 
         _ = map.remove(1);
 
-        map.putAssumeCapacity(2, 40);
+        _ = map.insertAssumeCapacity(2, 40);
         try testing.expectEqual(after_empty, map.remaining());
         try testing.expect(!map.contains(1));
         map.assertValid();
@@ -687,10 +708,10 @@ pub const unit = struct {
         defer map.deinit(testing.allocator);
 
         try map.ensureUnusedCapacity(testing.allocator, 14);
-        try map.put(testing.allocator, 15, 10);
-        try map.put(testing.allocator, 31, 20);
+        _ = try map.insert(testing.allocator, 15, 10);
+        _ = try map.insert(testing.allocator, 31, 20);
         const different_fingerprint = (@as(u64, 1) << 57) | 15;
-        try map.put(testing.allocator, different_fingerprint, 30);
+        _ = try map.insert(testing.allocator, different_fingerprint, 30);
 
         try testing.expectEqual(@as(u64, 10), map.get(15).?.*);
         try testing.expectEqual(@as(u64, 20), map.get(31).?.*);
@@ -698,7 +719,7 @@ pub const unit = struct {
         try testing.expect(map.get(47) == null);
 
         map.getMut(31).?.* = 21;
-        try map.put(testing.allocator, 15, 11);
+        _ = try map.insert(testing.allocator, 15, 11);
 
         try testing.expectEqual(@as(usize, 3), map.len());
         try testing.expectEqual(@as(u64, 11), map.remove(15).?.value);
@@ -711,17 +732,17 @@ pub const unit = struct {
         defer map.deinit(testing.allocator);
 
         try map.ensureUnusedCapacity(testing.allocator, 14);
-        try map.put(testing.allocator, 1, 10);
+        _ = try map.insert(testing.allocator, 1, 10);
         _ = map.remove(1);
-        try map.put(testing.allocator, 16, 20);
+        _ = try map.insert(testing.allocator, 16, 20);
 
         try testing.expect(map.contains(16));
         try testing.expectEqual(@as(u64, 20), map.get(16).?.*);
         try testing.expect(map.get(0) == null);
 
         var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-        const existing = try map.getOrPut(failing.allocator(), 16);
-        try testing.expect(existing.found_existing);
+        const existing = try map.getOrInsert(failing.allocator(), 16);
+        try testing.expect(existing.found);
         existing.value.* = 21;
 
         try testing.expectEqual(@as(usize, 1), map.len());
@@ -735,19 +756,19 @@ pub const unit = struct {
         defer map.deinit(testing.allocator);
 
         try map.ensureUnusedCapacity(testing.allocator, 14);
-        try map.put(testing.allocator, 2, 10);
+        _ = try map.insert(testing.allocator, 2, 10);
         _ = map.remove(2);
-        try map.put(testing.allocator, 16, 20);
-        try map.put(testing.allocator, 0, 30);
+        _ = try map.insert(testing.allocator, 16, 20);
+        _ = try map.insert(testing.allocator, 0, 30);
         _ = map.remove(0);
 
         var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-        const existing = try map.getOrPut(failing.allocator(), 16);
-        try testing.expect(existing.found_existing);
+        const existing = try map.getOrInsert(failing.allocator(), 16);
+        try testing.expect(existing.found);
         try testing.expectEqual(@as(u64, 20), existing.value.*);
         try testing.expectEqual(@as(usize, 1), map.len());
 
-        try map.put(failing.allocator(), 32, 40);
+        _ = try map.insert(failing.allocator(), 32, 40);
         try testing.expectEqual(@as(u64, 40), map.get(32).?.*);
         try testing.expectEqual(@as(u64, 20), map.get(16).?.*);
         map.assertValid();
@@ -758,20 +779,20 @@ pub const unit = struct {
         defer map.deinit(testing.allocator);
         try map.ensureUnusedCapacity(testing.allocator, 28);
 
-        try map.put(testing.allocator, 0, 999);
+        _ = try map.insert(testing.allocator, 0, 999);
         _ = map.remove(0);
 
         for (0..16) |index| {
-            try map.put(testing.allocator, 15 + index * 32, index);
+            _ = try map.insert(testing.allocator, 15 + index * 32, index);
         }
 
         const later_key = 15 + 16 * 32;
-        try map.put(testing.allocator, later_key, 100);
+        _ = try map.insert(testing.allocator, later_key, 100);
         _ = map.remove(15);
 
         var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-        const existing = try map.getOrPut(failing.allocator(), later_key);
-        try testing.expect(existing.found_existing);
+        const existing = try map.getOrInsert(failing.allocator(), later_key);
+        try testing.expect(existing.found);
         try testing.expectEqual(@as(u64, 100), existing.value.*);
         try testing.expectEqual(@as(usize, 16), map.len());
         map.assertValid();
@@ -782,15 +803,15 @@ pub const unit = struct {
         defer map.deinit(testing.allocator);
 
         try map.ensureUnusedCapacity(testing.allocator, 14);
-        try map.put(testing.allocator, 15, 10);
-        try map.put(testing.allocator, 31, 20);
+        _ = try map.insert(testing.allocator, 15, 10);
+        _ = try map.insert(testing.allocator, 31, 20);
         _ = map.remove(15);
 
         var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-        const existing = try map.getOrPut(failing.allocator(), 31);
-        try testing.expect(existing.found_existing);
+        const existing = try map.getOrInsert(failing.allocator(), 31);
+        try testing.expect(existing.found);
         try testing.expectEqual(@as(u64, 20), existing.value.*);
-        try map.put(failing.allocator(), 47, 30);
+        _ = try map.insert(failing.allocator(), 47, 30);
         try testing.expectEqual(@as(usize, 2), map.len());
         try testing.expectEqual(@as(u64, 20), map.get(31).?.*);
         try testing.expectEqual(@as(u64, 30), map.get(47).?.*);
@@ -803,15 +824,15 @@ pub const unit = struct {
         try map.ensureUnusedCapacity(testing.allocator, 28);
 
         for (0..20) |index| {
-            try map.put(testing.allocator, 15 + index * 32, index);
+            _ = try map.insert(testing.allocator, 15 + index * 32, index);
         }
 
         const later_group_key = 15 + 16 * 32;
         try testing.expectEqual(@as(u64, 16), map.get(later_group_key).?.*);
 
         _ = map.remove(15);
-        const existing = try map.getOrPut(testing.allocator, later_group_key);
-        try testing.expect(existing.found_existing);
+        const existing = try map.getOrInsert(testing.allocator, later_group_key);
+        try testing.expect(existing.found);
         try testing.expectEqual(@as(usize, 19), map.len());
         try testing.expectEqual(@as(u64, 16), map.remove(later_group_key).?.value);
         map.assertValid();
@@ -823,7 +844,7 @@ pub const unit = struct {
         defer map.deinit(testing.allocator);
 
         for (0..40) |key| {
-            try map.put(testing.allocator, .{ .value = key }, @intCast(key));
+            _ = try map.insert(testing.allocator, .{ .value = key }, @intCast(key));
         }
 
         var entries = map.iterator();
@@ -888,7 +909,7 @@ pub const unit = struct {
         defer map.deinit(testing.allocator);
         try map.ensureUnusedCapacity(testing.allocator, 28);
         for (0..28) |key| {
-            map.putAssumeCapacity(key, key * 3);
+            _ = map.insertAssumeCapacity(key, key * 3);
         }
 
         for (0..8) |key| {
@@ -897,14 +918,14 @@ pub const unit = struct {
 
         var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
         const count = map.len();
-        const existing = try map.getOrPut(failing.allocator(), 27);
-        try testing.expect(existing.found_existing);
+        const existing = try map.getOrInsert(failing.allocator(), 27);
+        try testing.expect(existing.found);
         try testing.expectEqual(@as(u64, 81), existing.value.*);
         try testing.expectEqual(count, map.len());
 
         for (100..108) |key| {
-            const entry = try map.getOrPut(failing.allocator(), key);
-            try testing.expect(!entry.found_existing);
+            const entry = try map.getOrInsert(failing.allocator(), key);
+            try testing.expect(!entry.found);
             entry.value.* = key * 3;
         }
 
@@ -926,7 +947,7 @@ pub const unit = struct {
         try map.ensureUnusedCapacity(testing.allocator, 14);
 
         for (0..14) |key| {
-            map.putAssumeCapacity(key, key);
+            _ = map.insertAssumeCapacity(key, key);
         }
 
         for (0..8) |key| {
@@ -947,7 +968,7 @@ pub const unit = struct {
         try testing.expect(map.remaining() >= 8);
 
         for (100..108) |key| {
-            map.putAssumeCapacity(key, key);
+            _ = map.insertAssumeCapacity(key, key);
         }
 
         for (8..14) |key| {
@@ -963,7 +984,7 @@ pub const unit = struct {
         try map.ensureUnusedCapacity(testing.allocator, 100);
 
         for (0..100) |key| {
-            map.putAssumeCapacity(key, key * 3);
+            _ = map.insertAssumeCapacity(key, key * 3);
         }
 
         for (0..50) |key| {
@@ -971,14 +992,14 @@ pub const unit = struct {
         }
 
         const count = map.len();
-        const existing = try map.getOrPut(testing.allocator, 99);
-        try testing.expect(existing.found_existing);
+        const existing = try map.getOrInsert(testing.allocator, 99);
+        try testing.expect(existing.found);
         existing.value.* = 123;
         try testing.expectEqual(count, map.len());
 
         try map.ensureUnusedCapacity(testing.allocator, 60);
         for (100..160) |key| {
-            map.putAssumeCapacity(key, key * 3);
+            _ = map.insertAssumeCapacity(key, key * 3);
         }
 
         try testing.expectEqual(@as(u64, 123), map.get(99).?.*);
@@ -1001,12 +1022,12 @@ pub const unit = struct {
 
         try map.ensureUnusedCapacity(testing.allocator, 14);
         for (0..14) |key| {
-            map.putAssumeCapacity(key, key);
+            _ = map.insertAssumeCapacity(key, key);
         }
 
         var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
-        try testing.expectError(error.OutOfMemory, map.put(failing.allocator(), 99, 99));
-        try map.put(failing.allocator(), 3, 42);
+        try testing.expectError(error.OutOfMemory, map.insert(failing.allocator(), 99, 99));
+        try testing.expectEqual(@as(?u64, 3), try map.insert(failing.allocator(), 3, 42));
         try testing.expectEqual(@as(u64, 42), map.get(3).?.*);
         try testing.expect(map.get(99) == null);
         try testing.expectEqual(@as(usize, 14), map.len());
@@ -1024,8 +1045,8 @@ pub const unit = struct {
 
         var first = [_]u8{ 'a', 'b' };
         var equal = first;
-        try map.put(testing.allocator, &first, 1);
-        try map.put(testing.allocator, &equal, 2);
+        try testing.expectEqual(@as(?u64, null), try map.insert(testing.allocator, &first, 1));
+        try testing.expectEqual(@as(?u64, 1), try map.insert(testing.allocator, &equal, 2));
 
         var iterator = map.iteratorMut();
         const entry = iterator.next().?;
@@ -1047,7 +1068,7 @@ pub const unit = struct {
         defer map.deinit(testing.allocator);
 
         for (0..40) |key| {
-            try map.put(testing.allocator, key, .{ .value = key });
+            _ = try map.insert(testing.allocator, key, .{ .value = key });
         }
 
         for (0..40) |key| {
@@ -1062,7 +1083,7 @@ pub const unit = struct {
         var set = Set.Unmanaged.init(.{});
         defer set.deinit(testing.allocator);
 
-        try set.put(testing.allocator, 42, {});
+        _ = try set.insert(testing.allocator, 42, {});
         try testing.expect(set.contains(42));
         try testing.expectEqual(@as(u64, 42), set.remove(42).?.key);
     }
@@ -1084,8 +1105,8 @@ pub const unit = struct {
                 switch (random.random().uintLessThan(u8, 16)) {
                     0...8 => {
                         const value = random.random().int(u64);
-                        const result = try map.getOrPut(testing.allocator, key);
-                        try testing.expectEqual(model.containsContext(key, .{}), result.found_existing);
+                        const result = try map.getOrInsert(testing.allocator, key);
+                        try testing.expectEqual(model.containsContext(key, .{}), result.found);
                         result.value.* = value;
                         try model.putContext(testing.allocator, key, value, .{});
                     },
@@ -1120,5 +1141,23 @@ pub const unit = struct {
                 map.assertValid();
             }
         }
+    }
+
+    test "hash contexts take keys by value" {
+        const Pointers = struct {
+            pub fn hash(_: @This(), key: *const u64) u64 {
+                return key.*;
+            }
+
+            pub fn eql(_: @This(), a: *const u64, b: *const u64) bool {
+                return a.* == b.*;
+            }
+        };
+        const name = @typeName(Pointers);
+
+        try testing.expectEqualStrings(
+            name ++ ".hash: expected fn (" ++ name ++ ", u64) u64, found fn (" ++ name ++ ", *const u64) u64",
+            comptime HashContextContract(u64).check(Pointers).?,
+        );
     }
 };

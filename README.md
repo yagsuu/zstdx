@@ -20,7 +20,7 @@
 
 ## Requirements
 
-- Zig **0.17.0**.
+- Zig **0.17.x**.
 - No external dependencies. Freestanding targets supported.
 - Hardware-specific APIs require a compatible target.
 
@@ -46,14 +46,17 @@ Import `stdx` to access the public namespaces.
 
 | Namespace | Provides |
 | --- | --- |
-| `stdx.core` | Debug checks, options, and type traits |
+| `stdx.core` | Debug checks and result types |
 | `stdx.addr` | Physical and virtual address types |
 | `stdx.bits` | Bit operations and bitfields |
 | `stdx.bytes` | Byte access and encoding |
 | `stdx.layout` | Binary layouts and layout assertions |
 | `stdx.ranges` | Range types and range-based structures |
 | `stdx.mem` | Memory operations and allocators |
+| `stdx.meta` | Compile-time type contracts |
 | `stdx.collections` | Non-intrusive collections |
+| `stdx.map` | Hash maps with caller-defined hashing |
+| `stdx.tree` | Ordered B-tree and B+ tree maps |
 | `stdx.intrusive` | Intrusive lists, queues, stacks, and heaps |
 | `stdx.algo` | Algorithms over caller-provided storage |
 | `stdx.graph` | Forest structures |
@@ -68,6 +71,7 @@ Import `stdx` to access the public namespaces.
 | `stdx.time` | Time types and operations |
 | `stdx.tags` | Tag allocation |
 | `stdx.diag` | Diagnostics |
+| `stdx.metrics` | Typed counters and gauges |
 
 ## Build and test
 

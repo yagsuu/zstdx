@@ -3,12 +3,13 @@
 const std = @import("std");
 
 const addr = @import("addr").address;
+const contract = @import("meta").contract;
 const debug = @import("core").debug;
 
 const DmaAddr = addr.DmaAddr;
 
 pub fn Buffer(comptime T: type) type {
-    comptime Impl.requireRuntimeValue(T);
+    contract.RuntimeValue.require(T);
 
     return struct {
         memory: []T,
@@ -175,12 +176,6 @@ const Impl = struct {
         }
 
         return end;
-    }
-
-    fn requireRuntimeValue(comptime T: type) void {
-        if (@sizeOf(T) == 0) {
-            @compileError("Buffer element type must have nonzero size");
-        }
     }
 };
 

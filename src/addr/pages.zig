@@ -2,7 +2,15 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 const InclusiveRange = @import("ranges").InclusiveRange;
+
+const PageAddressContract = contract.Contract("page address", .{ .declarations = .{
+    .Int = contract.Int(.{ .signedness = .unsigned }),
+    .from = fn (contract.Member("Int")) contract.Self,
+    .raw = fn (contract.Self) contract.Member("Int"),
+} });
 
 pub const _4kib = 4 * 1024;
 pub const _16kib = 16 * 1024;
@@ -11,16 +19,14 @@ pub const _2mib = 2 * 1024 * 1024;
 pub const _1gib = 1024 * 1024 * 1024;
 
 pub fn Page(comptime Addr: type, comptime page_size: Addr.Int) type {
-    comptime {
-        requireAddress(Addr);
+    PageAddressContract.require(Addr);
 
-        if (page_size < 2) {
-            @compileError("Page size must be at least two bytes");
-        }
+    if (page_size < 2) {
+        @compileError("Page size must be at least two bytes");
+    }
 
-        if (!std.math.isPowerOfTwo(page_size)) {
-            @compileError("Page size must be a power of two");
-        }
+    if (!std.math.isPowerOfTwo(page_size)) {
+        @compileError("Page size must be a power of two");
     }
 
     return struct {
@@ -377,29 +383,6 @@ pub fn Page(comptime Addr: type, comptime page_size: Addr.Int) type {
     };
 }
 
-fn requireAddress(comptime Addr: type) void {
-    if (!@hasDecl(Addr, "Int")) {
-        @compileError("Page requires an Address-compatible type with Int");
-    }
-
-    if (!@hasDecl(Addr, "from")) {
-        @compileError("Page requires an Address-compatible type with from");
-    }
-
-    if (!@hasDecl(Addr, "raw")) {
-        @compileError("Page requires an Address-compatible type with raw");
-    }
-
-    const info = @typeInfo(Addr.Int);
-    if (info != .int or info.int.signedness != .unsigned) {
-        @compileError("Page requires Address.Int to be an unsigned integer type");
-    }
-
-    const zero: Addr = Addr.from(0);
-    const raw_value: Addr.Int = zero.raw();
-    _ = raw_value;
-}
-
 pub const unit = struct {
     const testing = std.testing;
     const address = @import("address.zig");
@@ -692,5 +675,16 @@ pub const unit = struct {
         try testing.expectEqual(Small.Chunk{ .page = try Small.Base.fromInt(264), .offset = 0, .len = 2 }, split_elements.next().?);
         try testing.expectEqual(@as(?Small.Chunk, null), split_elements.next());
         try testing.expectError(error.Overflow, P.chunksSlice(elements));
+    }
+
+    test "page addresses must use an unsigned integer" {
+        const Signed = struct {
+            pub const Int = i64;
+        };
+
+        try testing.expectEqualStrings(
+            @typeName(Signed) ++ ".Int: expected unsigned integer, found i64",
+            comptime PageAddressContract.check(Signed).?,
+        );
     }
 };

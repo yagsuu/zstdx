@@ -1,127 +1,101 @@
 const std = @import("std");
 
-const clock = @import("clock.zig");
-const config = @import("config.zig");
-const metrics = @import("metrics/module.zig");
-const output_module = @import("output.zig");
-pub const pmc = @import("pmc.zig");
-const report = @import("report.zig");
-const runner = @import("runner.zig");
-const table = @import("table.zig");
-pub const types = @import("types.zig");
+const cli = @import("cli.zig");
 
-const Clock = clock.Clock;
-const Diagnostic = config.Diagnostic;
+const Catalog = @import("catalog.zig").Catalog;
 const File = std.Io.File;
 const Init = std.process.Init;
-const Output = output_module.Output;
-const Provenance = report.Provenance;
-const RunReport = report.RunReport;
+const Output = @import("output.zig").Output;
+const Parser = cli.Parser;
+const Report = @import("report.zig").Report;
+const Runner = @import("runner.zig").Runner;
+const Target = @import("catalog.zig").Target;
 const Writer = std.Io.Writer;
 
-pub const CaseOptions = types.CaseOptions;
-pub const Duration = types.Duration;
-pub const Event = pmc.Event;
-pub const Observation = metrics.Observation;
-pub const Options = types.Options;
-pub const Placement = types.Placement;
-pub const Range = types.Range;
-pub const Result = types.Result;
-pub const Runner = runner.Runner;
-pub const Sample = types.Sample;
-pub const Snapshot = metrics.Snapshot;
+pub const Workload = @import("workload.zig").Workload;
 
-pub const Case = types.Case;
-pub const DecimalBuffer = table.DecimalBuffer;
-pub const IntegerBuffer = table.IntegerBuffer;
-pub const Metrics = metrics.Metrics;
-pub const Table = table.Table;
+const catalog: Catalog = .init(@import("cases"));
 
 pub fn main(init: Init) u8 {
-    var error_buffer: [4096]u8 = undefined;
-    var errors = File.stderr().writer(init.io, &error_buffer);
-    var diagnostic: Diagnostic = .{};
+    const arena = init.arena.allocator();
 
-    execute(init, &diagnostic, &errors.interface) catch |err| {
-        if (diagnostic.option != null) {
-            diagnostic.write(&errors.interface, err) catch {};
-        } else {
-            errors.interface.print("{t}\n", .{err}) catch {};
-        }
+    var buffer: [4096]u8 = undefined;
+    var stderr = File.stderr().writer(init.io, &buffer);
+    const errors = &stderr.interface;
+    defer errors.flush() catch {};
 
-        errors.interface.flush() catch {};
+    const args = init.minimal.args.toSlice(arena) catch |err| return fail(errors, "{t}", .{err});
+
+    var parser: Parser = .init(args[1..], &catalog);
+    const command = parser.parse(arena) catch |err| {
+        parser.writeError(errors, err) catch {};
         return 1;
     };
+
+    const config = switch (command) {
+        .help, .list => {
+            var output = Output.init(init.gpa, init.io, .stdout) catch |err| return fail(errors, "{t}", .{err});
+            defer output.deinit();
+
+            const writer = output.writer();
+            const written = if (command == .help) cli.writeHelp(writer) else cli.writeList(&catalog, writer);
+            written catch |err| return fail(errors, "{t}", .{err});
+            output.flush() catch |err| return fail(errors, "{t}", .{err});
+
+            return 0;
+        },
+        .run => |config| config,
+    };
+
+    var output = Output.init(init.gpa, init.io, config.output) catch |err| return switch (config.output) {
+        .stdout => fail(errors, "{t}", .{err}),
+        .file => |path| fail(errors, "{t} for --output '{s}'", .{ err, path }),
+    };
+    defer output.deinit();
+
+    var runner = Runner.init(init.gpa, init.io, &catalog, config.runner) catch |err| return fail(errors, "{t}", .{err});
+    defer runner.deinit();
+
+    const targets: []const Target = if (config.targets.len == 0) &.{.all} else config.targets;
+    for (targets) |target| {
+        runner.execute(target) catch |err| {
+            const failed = runner.failure orelse return fail(errors, "{t}", .{err});
+            return fail(errors, "{s}, size {d}: {t}", .{ failed.workload.id, failed.size, err });
+        };
+    }
+
+    var run = runner.finish() catch |err| return fail(errors, "{t}", .{err});
+    defer run.deinit(init.gpa);
+
+    const report: Report = .{
+        .run = &run,
+        .options = &config.runner,
+        .targets = config.targets,
+    };
+
+    report.write(arena, output.writer(), config.format) catch |err| return fail(errors, "{t}", .{err});
+    output.flush() catch |err| return fail(errors, "{t}", .{err});
 
     return 0;
 }
 
-fn execute(
-    init: Init,
-    diagnostic: *Diagnostic,
-    errors: *Writer,
-) !void {
-    const arena = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arena);
-    const request = try config.parse(arena, args[1..], diagnostic);
-
-    switch (request) {
-        .help, .list => {
-            var output: Output = undefined;
-            try output.init(init.io, .stdout);
-            defer output.deinit();
-
-            switch (request) {
-                .help => try report.writeHelp(output.writer()),
-                .list => try report.writeCases(output.writer()),
-                .run => unreachable,
-            }
-
-            try output.flush();
-        },
-        .run => |requested| {
-            const resolved = try config.resolve(arena, requested, diagnostic);
-
-            diagnostic.* = switch (resolved.output) {
-                .file => |path| .{ .option = "--output", .value = path },
-                .stdout => .{},
-            };
-
-            var output: Output = undefined;
-            try output.init(init.io, resolved.output);
-            defer output.deinit();
-
-            diagnostic.* = .{};
-
-            const timer = Clock.init(init.io);
-            const resolution = try timer.resolution();
-
-            var execution = Runner.init(init.gpa, timer, &resolved, errors);
-            var results = try execution.run();
-            defer results.deinit(init.gpa);
-
-            const run: RunReport = .{
-                .config = resolved.snapshot(),
-                .provenance = Provenance.collect(),
-                .clock = .{ .resolution_ns = resolution.ns },
-                .cases = results.cases,
-                .warnings = report.warnings,
-            };
-
-            try run.write(output.writer());
-            try output.flush();
-        },
-    }
+fn fail(writer: *Writer, comptime format: []const u8, args: anytype) u8 {
+    writer.print("bench: " ++ format ++ "\n", args) catch {};
+    return 1;
 }
 
 test {
-    _ = clock.unit;
-    _ = config.unit;
-    _ = metrics.unit;
-    _ = @import("registry.zig").unit;
-    _ = report.unit;
-    _ = runner.unit;
-    _ = table.unit;
-    _ = pmc.unit;
-    _ = types.unit;
+    _ = @import("catalog.zig").unit;
+    _ = @import("execution.zig").unit;
+    _ = @import("platform.zig").Platform.unit;
+    _ = @import("platform.zig").unit;
+    _ = @import("pmc.zig").unit;
+    _ = @import("result.zig").unit;
+    _ = @import("sampler.zig").unit;
+    _ = @import("table.zig").unit;
+    _ = @import("workload.zig").unit;
+    _ = cli.unit;
+    _ = @import("output.zig").unit;
+    _ = @import("report.zig").unit;
+    _ = @import("runner.zig").unit;
 }

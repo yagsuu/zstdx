@@ -31,7 +31,7 @@ type, source, or layout constraints fail at compile time.
 Every region has this capacity. Coloring shifts the slot array within the unused
 trailing bytes without reducing capacity:
 
-- `color_stride = max(std.atomic.cache_line, @alignOf(Slot))`.
+- `color_stride = max(stdx.layout.cache.line.size, @alignOf(Slot))`.
 - `color_count = 1 + trailing_bytes / color_stride`.
 
 Successful refills cycle through the colors, starting at zero. Failed refills

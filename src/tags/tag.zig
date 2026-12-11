@@ -2,8 +2,11 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 pub fn Tag(comptime DomainT: type, comptime IntT: type) type {
-    comptime requireUnsignedInt(IntT);
+    contract.Int(.{ .signedness = .unsigned, .bits = .{ .min = 1, .max = 64 } }).require(IntT);
+
     return enum(IntT) {
         _,
 
@@ -20,18 +23,6 @@ pub fn Tag(comptime DomainT: type, comptime IntT: type) type {
             return @backingInt(self);
         }
     };
-}
-
-fn requireUnsignedInt(comptime Int: type) void {
-    const info = @typeInfo(Int);
-
-    if (info != .int or info.int.signedness != .unsigned) {
-        @compileError("Tag Int parameter must be an unsigned integer (u1..u64)");
-    }
-
-    if (info.int.bits == 0 or info.int.bits > 64) {
-        @compileError("Tag Int parameter must have width u1 through u64");
-    }
 }
 
 pub const unit = struct {

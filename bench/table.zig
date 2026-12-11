@@ -2,193 +2,82 @@ const std = @import("std");
 
 const Writer = std.Io.Writer;
 
-pub const Alignment = enum { left, right };
+pub const Table = struct {
+    headers: []const []const u8,
+    cells: []const []const u8,
 
-pub const Column = struct {
-    label: []const u8,
-    alignment: Alignment,
+    pub fn write(self: Table, writer: *Writer, indent: usize) Writer.Error!void {
+        std.debug.assert(self.cells.len % self.headers.len == 0);
+
+        var widths: [16]usize = undefined;
+        std.debug.assert(self.headers.len <= widths.len);
+
+        for (self.headers, 0..) |header, column| {
+            widths[column] = width(header);
+        }
+
+        for (self.cells, 0..) |cell, position| {
+            const column = position % self.headers.len;
+            widths[column] = @max(widths[column], width(cell));
+        }
+
+        try writeRow(writer, indent, self.headers, widths[0..self.headers.len]);
+
+        var row: usize = 0;
+        while (row < self.cells.len) : (row += self.headers.len) {
+            try writeRow(writer, indent, self.cells[row..][0..self.headers.len], widths[0..self.headers.len]);
+        }
+    }
+
+    fn writeRow(
+        writer: *Writer,
+        indent: usize,
+        row: []const []const u8,
+        widths: []const usize,
+    ) Writer.Error!void {
+        try writer.splatByteAll(' ', indent);
+
+        for (row, widths, 0..) |cell, column_width, column| {
+            const padding = column_width - width(cell);
+
+            if (column != 0) {
+                try writer.writeAll("  ");
+                try writer.splatByteAll(' ', padding);
+            }
+
+            try writer.writeAll(cell);
+
+            if (column == 0 and row.len > 1) {
+                try writer.splatByteAll(' ', padding);
+            }
+        }
+
+        try writer.writeByte('\n');
+    }
+
+    fn width(text: []const u8) usize {
+        return std.unicode.utf8CountCodepoints(text) catch text.len;
+    }
 };
 
-/// Holds decimal text for every value of `T`.
-pub fn IntegerBuffer(comptime T: type) type {
-    const minimum = std.fmt.count("{d}", .{std.math.minInt(T)});
-    const maximum = std.fmt.count("{d}", .{std.math.maxInt(T)});
-
-    return [@max(minimum, maximum)]u8;
-}
-
-/// Holds `{d:.precision}` text for every finite f64.
-pub fn DecimalBuffer(comptime precision: u8) type {
-    return [std.fmt.float.bufferSize(.decimal, f64) + @as(usize, precision)]u8;
-}
-
-/// Borrows rows, text, and writer for write(). Value formatting remains case-owned.
-/// Widths count Unicode code points, not terminal-specific glyph cells.
-pub fn Table(comptime columns: anytype) type {
-    return struct {
-        const names = @typeInfo(@TypeOf(columns)).@"struct".field_names;
-        const definitions = columnDefinitions();
-
-        const Self = @This();
-
-        pub const Row = @Struct(.auto, null, names, &@as([names.len]type, @splat([]const u8)), &@splat(.{}));
-        pub const Error = Writer.Error || error{InvalidText};
-
-        comptime {
-            if (names.len != 0 and @typeInfo(@TypeOf(columns)).@"struct".is_tuple) {
-                @compileError("text table columns must have named fields");
-            }
-
-            for (definitions) |column| {
-                _ = textWidth(column.label) catch @compileError("invalid text table heading");
-            }
-        }
-
-        fn columnDefinitions() [names.len]Column {
-            var result: [names.len]Column = undefined;
-            for (names, 0..) |name, index| {
-                const column = @field(columns, name);
-                result[index] = .{ .label = column.label, .alignment = column.alignment };
-            }
-
-            return result;
-        }
-
-        fn textWidth(text: []const u8) error{InvalidText}!usize {
-            const view = std.unicode.Utf8View.init(text) catch return error.InvalidText;
-            var iterator = view.iterator();
-            var width: usize = 0;
-            while (iterator.nextCodepoint()) |codepoint| {
-                if (codepoint < 0x20 or (codepoint >= 0x7f and codepoint <= 0x9f) or
-                    codepoint == 0x2028 or codepoint == 0x2029)
-                {
-                    return error.InvalidText;
-                }
-                width += 1;
-            }
-
-            return width;
-        }
-
-        fn writeCell(
-            writer: *Writer,
-            text: []const u8,
-            width: usize,
-            comptime alignment: Alignment,
-        ) Writer.Error!void {
-            const cell_width = textWidth(text) catch unreachable;
-            std.debug.assert(cell_width <= width);
-            const padding = width - cell_width;
-            if (alignment == .right) {
-                try writer.splatByteAll(' ', padding);
-            }
-            try writer.writeAll(text);
-            if (alignment == .left) {
-                try writer.splatByteAll(' ', padding);
-            }
-        }
-
-        pub fn write(writer: *Writer, rows: []const Row) Self.Error!void {
-            var widths: [names.len]usize = undefined;
-            inline for (names, definitions, 0..) |name, column, index| {
-                widths[index] = comptime textWidth(column.label) catch unreachable;
-                for (rows) |*row| {
-                    widths[index] = @max(widths[index], try textWidth(@field(row, name)));
-                }
-            }
-
-            inline for (definitions, 0..) |column, index| {
-                if (index != 0) {
-                    try writer.writeAll("  ");
-                }
-                try writeCell(writer, column.label, widths[index], column.alignment);
-            }
-            try writer.writeByte('\n');
-
-            for (rows) |*row| {
-                inline for (names, definitions, 0..) |name, column, index| {
-                    if (index != 0) {
-                        try writer.writeAll("  ");
-                    }
-                    try writeCell(writer, @field(row, name), widths[index], column.alignment);
-                }
-                try writer.writeByte('\n');
-            }
-        }
-    };
-}
-
 pub const unit = struct {
-    const Rows = Table(.{
-        .name = .{ .label = "Name", .alignment = .left },
-        .count = .{ .label = "Count", .alignment = .right },
-    });
+    const testing = std.testing;
 
-    test "rows share widths and preserve unicode and empty cells" {
-        var output = Writer.Allocating.init(std.testing.allocator);
-        defer output.deinit();
+    test "columns size to their widest cell and align numbers right" {
+        var buffer: [256]u8 = undefined;
+        var writer = Writer.fixed(&buffer);
 
-        try Rows.write(&output.writer, &.{
-            .{ .name = "éclair", .count = "12" },
-            .{ .name = "", .count = "100000" },
-        });
+        const table: Table = .{
+            .headers = &.{ "Size", "Median ns", "µs" },
+            .cells = &.{ "16", "1.250", "x", "65536", "12.500", "yy" },
+        };
 
-        try std.testing.expectEqualStrings(
-            "Name     Count\néclair      12\n        100000\n",
-            output.written(),
+        try table.write(&writer, 2);
+        try testing.expectEqualStrings(
+            "  Size   Median ns  µs\n" ++
+                "  16         1.250   x\n" ++
+                "  65536     12.500  yy\n",
+            writer.buffered(),
         );
-    }
-
-    test "empty rows render headings and long text remains intact" {
-        var output = Writer.Allocating.init(std.testing.allocator);
-        defer output.deinit();
-
-        try Rows.write(&output.writer, &.{});
-        try std.testing.expectEqualStrings("Name  Count\n", output.written());
-        output.clearRetainingCapacity();
-
-        const long_text: [1024]u8 = @splat('x');
-        try Rows.write(&output.writer, &.{.{ .name = &long_text, .count = "1" }});
-        try std.testing.expect(std.mem.indexOf(u8, output.written(), &long_text) != null);
-    }
-
-    test "invalid cells are rejected before any output" {
-        const invalid = [_][]const u8{ "line\nbreak", "tab\t", "\x1b", "\xff", "\xc2\x85" };
-        for (invalid) |text| {
-            var output = Writer.Allocating.init(std.testing.allocator);
-            defer output.deinit();
-
-            try std.testing.expectError(error.InvalidText, Rows.write(&output.writer, &.{
-                .{ .name = "valid", .count = "1" },
-                .{ .name = text, .count = "2" },
-            }));
-            try std.testing.expectEqualStrings("", output.written());
-        }
-    }
-
-    test "writer errors propagate" {
-        var writer: Writer = .failing;
-        try std.testing.expectError(error.WriteFailed, Rows.write(&writer, &.{
-            .{ .name = "value", .count = "1" },
-        }));
-    }
-
-    test "integer buffers hold signed and unsigned extremes" {
-        inline for (.{ u8, i8, u64, i64, usize }) |T| {
-            var buffer: IntegerBuffer(T) = undefined;
-            inline for (.{ std.math.minInt(T), std.math.maxInt(T) }) |value| {
-                _ = try std.fmt.bufPrint(&buffer, "{d}", .{@as(T, value)});
-            }
-        }
-    }
-
-    test "decimal buffers hold finite f64 extremes at their precision" {
-        inline for (.{ 0, 3, 9 }) |precision| {
-            var buffer: DecimalBuffer(precision) = undefined;
-            const format = std.fmt.comptimePrint("{{d:.{d}}}", .{precision});
-            for ([_]f64{ -std.math.floatMax(f64), std.math.floatMax(f64), -std.math.floatTrueMin(f64) }) |value| {
-                _ = try std.fmt.bufPrint(&buffer, format, .{value});
-            }
-        }
     }
 };

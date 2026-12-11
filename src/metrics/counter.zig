@@ -1,16 +1,11 @@
+const contract = @import("meta").contract;
+
 pub fn Counter(comptime metric_label: []const u8, comptime T: type) type {
     if (metric_label.len == 0) {
         @compileError("metric labels must not be empty");
     }
 
-    switch (@typeInfo(T)) {
-        .int => |info| {
-            if (info.signedness != .unsigned or info.bits == 0) {
-                @compileError("counters require unsigned integers with at least one bit");
-            }
-        },
-        else => @compileError("counters require unsigned integers with at least one bit"),
-    }
+    contract.Int(.{ .signedness = .unsigned, .bits = .{ .min = 1 } }).require(T);
 
     return struct {
         recorded: T,

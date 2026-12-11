@@ -1,644 +1,374 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-const bench = @import("bench");
+const execution = @import("execution.zig");
+const result = @import("result.zig");
 
-const clock = @import("clock.zig");
-const configuration = @import("config.zig");
-const registry = @import("registry.zig");
-const runner = @import("runner.zig");
-
-const CaseResult = runner.CaseResult;
-const ClockMetadata = clock.Metadata;
-const ConfigSnapshot = configuration.Snapshot;
-const Observation = bench.Observation;
-const Result = bench.Result;
-const Sample = bench.Sample;
+const Allocator = std.mem.Allocator;
+const Options = execution.Options;
+const Result = result.Result;
+const Run = @import("runner.zig").Run;
+const Table = @import("table.zig").Table;
+const Target = @import("catalog.zig").Target;
+const Workload = @import("workload.zig").Workload;
 const Writer = std.Io.Writer;
 
+pub const schema_version = 12;
+
+const spread_warning = 0.02;
+
 pub const Provenance = struct {
-    compiler: []const u8,
-    optimize: []const u8,
-    target_arch: []const u8,
-    target_os: []const u8,
-    cpu_model: []const u8,
-    revision: ?[]const u8 = null,
-    runtime_os_release: ?[]const u8 = null,
-    runtime_cpu_identity: ?[]const u8 = null,
-
-    pub fn collect() Provenance {
-        return .{
-            .compiler = builtin.zig_version_string,
-            .optimize = @tagName(builtin.mode),
-            .target_arch = @tagName(builtin.cpu.arch),
-            .target_os = @tagName(builtin.os.tag),
-            .cpu_model = builtin.cpu.model.name,
-        };
-    }
+    compiler: []const u8 = builtin.zig_version_string,
+    optimize: []const u8 = @tagName(builtin.mode),
+    target: []const u8 = @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag),
+    cpu_model: []const u8 = builtin.cpu.model.name,
 };
 
-pub const warnings: []const []const u8 = &.{
-    "Runtime OS release and source revision unavailable; target CPU is build configuration. Execution metadata is reported per result when requested.",
-    "Batch averages are not individual-operation latency percentiles. Timing boundaries are reported per measurement.",
-};
+pub const Report = struct {
+    run: *const Run,
+    options: *const Options,
+    targets: []const Target,
 
-pub const RunReport = struct {
-    schema_version: u32 = 8,
-    config: ConfigSnapshot,
-    provenance: Provenance,
-    clock: ClockMetadata,
-    cases: []const CaseResult,
-    warnings: []const []const u8,
+    pub const Format = enum {
+        text,
+        json,
+    };
 
-    pub fn write(self: *const RunReport, writer: *Writer) !void {
-        switch (self.config.format) {
+    pub fn write(self: Report, allocator: Allocator, writer: *Writer, format: Format) !void {
+        switch (format) {
+            .text => try self.writeText(allocator, writer),
             .json => try self.writeJson(writer),
-            .text => try self.writeText(writer),
         }
     }
 
-    pub fn writeJson(self: *const RunReport, writer: *Writer) Writer.Error!void {
-        try std.json.Stringify.value(JsonRun{ .run = self }, .{ .whitespace = .indent_2 }, writer);
+    pub fn writeJson(self: Report, writer: *Writer) Writer.Error!void {
+        try std.json.Stringify.value(.{
+            .schema_version = schema_version,
+            .provenance = Provenance{},
+            .config = OptionsView{ .report = self },
+            .platform = .{ .os = @tagName(builtin.os.tag), .cpu = self.run.cpu },
+            .results = ResultsView{ .run = self.run },
+        }, .{ .whitespace = .indent_2 }, writer);
+
         try writer.writeByte('\n');
     }
 
-    pub fn writeText(self: *const RunReport, writer: *Writer) anyerror!void {
-        const output = Text.init(writer);
-        try self.writeTextMetadata(output);
-        try self.writeTextResults(output);
-    }
+    pub fn writeText(self: Report, allocator: Allocator, writer: *Writer) !void {
+        try self.writeHeader(writer);
 
-    fn writeTextMetadata(self: *const RunReport, text: Text) Writer.Error!void {
-        const metadata = try text.section("Sequential benchmark");
-        try metadata.field("Schema version", "{d}", .{self.schema_version});
-
-        const provenance = try metadata.section("Provenance");
-        try provenance.field("Compiler", "{s}", .{self.provenance.compiler});
-        try provenance.field("Optimize", "{s}", .{self.provenance.optimize});
-        try provenance.field("Target", "{s}-{s}", .{ self.provenance.target_arch, self.provenance.target_os });
-        try provenance.field("CPU model", "{s}", .{self.provenance.cpu_model});
-        try provenance.field("Revision", "{s}", .{self.provenance.revision orelse "unavailable"});
-        try provenance.field("Runtime OS release", "{s}", .{self.provenance.runtime_os_release orelse "unavailable"});
-        try provenance.field("Execution metadata", "{s}", .{"per result when PMCs or CPU affinity are requested"});
-
-        const config = try metadata.section("Configuration");
-        try config.field("Seed", "{d}", .{self.config.seed});
-        try config.field("Samples", "{d}", .{self.config.samples});
-        try config.field("Target sample duration", "{d} ns", .{self.config.sample_ns});
-        try config.field("Warmup duration", "{d} ns", .{self.config.warmup_ns});
-        try config.field("Smoke", "{}", .{self.config.smoke});
-
-        if (self.config.cases.len == 0) {
-            try config.field("Case filter", "{s}", .{"all"});
-        }
-
-        for (self.config.cases) |id| {
-            try config.field("Case filter", "{s}", .{id});
-        }
-
-        if (self.config.sizes.len == 0) {
-            try config.field("Size filter", "{s}", .{"defaults"});
-        }
-
-        for (self.config.sizes) |size| {
-            try config.field("Size filter", "{d}", .{size});
-        }
-
-        if (self.config.cpu) |cpu| {
-            try config.field("CPU override", "{d}", .{cpu});
-        }
-
-        for (self.config.pmcs) |event| {
-            try config.field("Counter override", "{s}", .{event.label()});
-        }
-
-        const timing = try metadata.section("Timing");
-        try timing.field("Clock", "{s}", .{self.clock.name});
-        try timing.field("Resolution", "{d} ns", .{self.clock.resolution_ns});
-
-        const warning_section = try metadata.section("Warnings");
-        if (self.warnings.len == 0) {
-            try warning_section.field("Status", "{s}", .{"none"});
-        }
-
-        for (self.warnings) |warning| {
-            try warning_section.field("Warning", "{s}", .{warning});
+        for (self.run.entries) |entry| {
+            try self.writeWorkload(allocator, entry.workload, entry.results, writer);
         }
     }
 
-    fn writeTextResults(self: *const RunReport, text: Text) anyerror!void {
-        const writer = text.writer;
+    fn writeHeader(self: Report, writer: *Writer) Writer.Error!void {
+        const provenance: Provenance = .{};
+        const sampling = self.options.sampling;
 
-        for (self.cases) |case_result| {
-            inline for (registry.cases) |Case| {
-                if (case_result.id == Case.info.id) {
-                    const info = Case.info;
+        try writer.print("Benchmark report (schema {d})\n", .{schema_version});
+        try writer.print("  build: zig {s}, {s}, {s}, {s}\n", .{
+            provenance.compiler,
+            provenance.optimize,
+            provenance.target,
+            provenance.cpu_model,
+        });
 
-                    try text.blank();
-                    try writer.print("case: {s}\n", .{info.name});
-                    try writer.print("  version: {d}\n  element: {s}\n  timed: {s}\n", .{
-                        info.version, info.element_type, info.timing,
-                    });
-                    try text.blank();
+        try writer.print("  sampling: seed {d}, {d} samples (at most {d} attempts), {d} ns per sample\n", .{
+            self.options.seed,
+            sampling.samples,
+            sampling.samples * execution.attempt_factor,
+            sampling.sample_time.nanos(),
+        });
 
-                    for (case_result.results) |*result| {
-                        if (result.placement != null) {
-                            try writeTextExecution(result, text);
-                            try writeTextCounters(result, text);
-                        }
-                        try Case.format(result, writer);
-                    }
+        try writer.print("  warmup: at least {d} ns, at most {d} ns\n", .{
+            sampling.warmup_time.nanos(),
+            @max(sampling.warmup_time.nanos(), execution.warmup_limit.nanos()),
+        });
+
+        if (self.run.cpu) |record| {
+            try writer.print("  cpu: {d}, {s} {s} family {?d} model {?d} stepping {?d}\n", .{
+                record.id.index(),
+                record.identity.architecture,
+                record.vendor(),
+                record.identity.family,
+                record.identity.model,
+                record.identity.stepping,
+            });
+
+            if (record.frequency) |frequency| {
+                if (frequency.variable()) {
+                    try writer.writeAll("  warning: CPU frequency may vary\n");
                 }
             }
+        } else {
+            try writer.writeAll("  cpu: not pinned\n");
         }
     }
 
-    fn writeTextExecution(result: *const Result, text: Text) Writer.Error!void {
-        const placement = result.placement orelse return;
-        const section = try (Text{ .writer = text.writer, .depth = 1 }).section("Execution");
-        try section.field("Size", "{d}", .{result.options.size});
+    fn writeWorkload(
+        self: Report,
+        allocator: Allocator,
+        workload: *const Workload,
+        results: []const Result,
+        writer: *Writer,
+    ) !void {
+        try writer.print("\n{s} v{d}\n  {s}\n", .{
+            workload.id,
+            workload.info.version,
+            workload.info.description,
+        });
 
-        if (result.options.cpu) |cpu| {
-            try section.field("Requested CPU", "{d}", .{cpu});
-        } else {
-            try section.field("Requested CPU", "{s}", .{"not specified"});
-        }
-
-        try section.indent();
-        try section.writer.writeAll("Effective affinity:");
-        var found = false;
-
-        for (0..placement.affinity.words.len * 64) |cpu| {
-            if (placement.affinity.contains(cpu)) {
-                try section.writer.print(" {d}", .{cpu});
-                found = true;
-            }
-        }
-
-        if (!found) {
-            try section.writer.writeAll(" unavailable");
-        }
-        try section.writer.writeByte('\n');
-
-        try section.field("CPU architecture", "{s}", .{placement.cpu.architecture});
-        const vendor = std.mem.trimEnd(u8, &placement.cpu.vendor, &.{0});
-
-        if (vendor.len == 0) {
-            try section.field("CPU vendor", "{s}", .{"unavailable"});
-        } else {
-            try section.field("CPU vendor", "{s}", .{vendor});
-        }
-
-        try section.field("CPU family", "{?d}", .{placement.cpu.family});
-        try section.field("CPU model", "{?d}", .{placement.cpu.model});
-        try section.field("CPU stepping", "{?d}", .{placement.cpu.stepping});
-
-        if (result.options.pmcs.len != 0) {
-            try section.field("User-only counters", "{s}", .{"true"});
-        }
-
-        try text.blank();
-    }
-
-    /// Divides each sample's counter values by its count; reports extremes across samples.
-    fn writeTextCounters(result: *const Result, text: Text) Writer.Error!void {
-        const events = result.options.pmcs;
-        if (events.len == 0) {
+        if (results.len == 0) {
             return;
         }
 
-        const section = try (Text{ .writer = text.writer, .depth = 1 }).section("Counters per count");
-        for (events, 0..) |event, index| {
-            var minimum = std.math.inf(f64);
-            var maximum = -std.math.inf(f64);
+        var headers: std.ArrayList([]const u8) = .empty;
+        try headers.appendSlice(allocator, &.{ "Size", "Samples", "Batch", "Median ns", "Spread %", "Min ns" });
 
-            for (result.samples) |sample| {
-                std.debug.assert(sample.count != 0);
-                std.debug.assert(sample.pmcs.counts.len == events.len);
-
-                const counted: f64 = @floatFromInt(sample.pmcs.counts[index]);
-                const count: f64 = @floatFromInt(sample.count);
-                minimum = @min(minimum, counted / count);
-                maximum = @max(maximum, counted / count);
-            }
-
-            try section.field(event.label(), "min {d:.3}, max {d:.3}", .{ minimum, maximum });
+        for (self.options.counters.slice()) |counter| {
+            try headers.append(allocator, counter.name());
         }
 
-        try text.blank();
-    }
-};
-
-pub fn writeHelp(writer: *Writer) Writer.Error!void {
-    try writer.writeAll(
-        "Usage: zig build bench -- [options]\n" ++
-            "  --list\n" ++
-            "  --case ID                 Repeatable, default all\n" ++
-            "  --size N                  Repeatable, default case sizes\n" ++
-            "  --seed N                  Default 1\n" ++
-            "  --samples N               Default 30\n" ++
-            "  --sample-time 10ms         Integer ns/us/ms/s; default 10ms\n" ++
-            "  --warmup-time 100ms        Default 100ms; zero allowed\n" ++
-            "  --format text|json         Default text\n" ++
-            "  --output PATH             Exclusive file, default stdout\n" ++
-            "  --cpu N                   Pin each case execution to CPU N\n" ++
-            "  --pmc LIST                Repeatable; a,b or {a,b}; all events form one group\n" ++
-            "                            cycles instructions branches branch-misses\n" ++
-            "                            cache-references cache-misses; user-only counting\n" ++
-            "  --smoke                   3 samples, 100us target, no warmup\n" ++
-            "Build: -Dbench-optimize=fast (default); no per-op clock reads.\n",
-    );
-}
-
-pub fn writeCases(writer: *Writer) Writer.Error!void {
-    inline for (registry.cases) |Case| {
-        const info = Case.info;
-
-        try writer.print("{s} v{d}\n  {s}\n  timed: {s}\n", .{
-            info.name,
-            info.version,
-            info.description,
-            info.timing,
-        });
-
-        try writer.writeAll("  sizes:");
-        for (info.default_sizes) |size| {
-            try writer.print(" {d}", .{size});
+        for (results[0].metrics.slice()) |metric| {
+            try headers.append(allocator, metric.name);
         }
 
-        try writer.writeByte('\n');
-    }
-}
-
-const JsonRun = struct {
-    run: *const RunReport,
-
-    pub fn jsonStringify(self: JsonRun, json: *std.json.Stringify) Writer.Error!void {
-        const run = self.run;
-
-        try json.beginObject();
-        try json.objectField("schema_version");
-        try json.write(run.schema_version);
-        try json.objectField("config");
-        try json.write(run.config);
-        try json.objectField("provenance");
-        try json.write(run.provenance);
-        try json.objectField("clock");
-        try json.write(run.clock);
-        try json.objectField("results");
-        try json.beginArray();
-
-        for (run.cases) |case_result| {
-            const info = registry.info(case_result.id);
-            for (case_result.results) |*result| {
-                try json.write(JsonResult{ .info = info, .result = result });
-            }
+        var cells: std.ArrayList([]const u8) = .empty;
+        for (results) |*owned| {
+            try appendRow(allocator, &cells, owned);
         }
 
-        try json.endArray();
-        try json.objectField("warnings");
-        try json.write(run.warnings);
-        try json.endObject();
+        const rows: Table = .{ .headers = headers.items, .cells = cells.items };
+        try rows.write(writer, 2);
+
+        for (results) |*owned| {
+            try self.writeWarnings(owned, writer);
+        }
     }
-};
 
-const JsonResult = struct {
-    info: registry.CaseInfo,
-    result: *const Result,
+    fn writeWarnings(self: Report, owned: *const Result, writer: *Writer) Writer.Error!void {
+        const requested = self.options.sampling.samples;
 
-    pub fn jsonStringify(self: JsonResult, json: *std.json.Stringify) Writer.Error!void {
-        const info = self.info;
-        const result = self.result;
+        if (owned.warmup.outcome == .unsettled) {
+            try writer.print("  warning: size {d}: warmup reached its limit before timings settled\n", .{owned.size});
+        }
 
-        try json.beginObject();
-        try json.objectField("case_id");
-        try json.write(info.name);
-        try json.objectField("case_version");
-        try json.write(info.version);
-        try json.objectField("timing_boundary");
-        try json.write(info.timing);
-        try json.objectField("element_type");
-        try json.write(info.element_type);
-
-        try json.objectField("label");
-        try json.write(info.label);
-
-        try json.objectField("options");
-        try json.write(result.options);
-        try json.objectField("placement");
-        try json.write(result.placement);
-        try json.objectField("samples");
-        try json.beginArray();
-
-        for (result.samples) |sample| {
-            try json.write(.{
-                .elapsed_ns = sample.elapsed.ns,
-                .repetitions = sample.repetitions,
-                .count = sample.count,
-                .pmcs = sample.pmcs,
+        if (owned.summary.accepted < requested) {
+            try writer.print("  warning: size {d}: {d} of {d} samples accepted\n", .{
+                owned.size,
+                owned.summary.accepted,
+                requested,
             });
         }
 
-        try json.endArray();
-        try json.objectField("metrics");
+        if (owned.summary.accepted == 0) {
+            try writer.print("  warning: size {d}: summary includes rejected samples\n", .{owned.size});
+        }
+
+        if (owned.summary.spread > spread_warning) {
+            try writer.print("  warning: size {d}: spread exceeds {d:.0}%\n", .{ owned.size, spread_warning * 100 });
+        }
+    }
+
+    fn appendRow(allocator: Allocator, cells: *std.ArrayList([]const u8), owned: *const Result) !void {
+        const summary = owned.summary;
+
+        try cells.appendSlice(allocator, &.{
+            try std.fmt.allocPrint(allocator, "{d}", .{owned.size}),
+            try std.fmt.allocPrint(allocator, "{d}/{d}", .{ summary.accepted, owned.samples.len }),
+            try std.fmt.allocPrint(allocator, "{d}", .{owned.batch()}),
+            try std.fmt.allocPrint(allocator, "{d:.3}", .{summary.median}),
+            try std.fmt.allocPrint(allocator, "{d:.2}", .{summary.spread * 100}),
+            try std.fmt.allocPrint(allocator, "{d:.3}", .{summary.minimum}),
+        });
+
+        for (summary.counters.slice()) |counter| {
+            try cells.append(allocator, try std.fmt.allocPrint(allocator, "{d:.3}", .{counter}));
+        }
+
+        for (owned.metrics.slice()) |metric| {
+            try cells.append(allocator, switch (metric.value) {
+                .unsigned => |value| try std.fmt.allocPrint(allocator, "{d}", .{value}),
+                .signed => |value| try std.fmt.allocPrint(allocator, "{d}", .{value}),
+                .float => |value| try std.fmt.allocPrint(allocator, "{d:.3}", .{value}),
+                .none => "-",
+            });
+        }
+    }
+};
+
+const OptionsView = struct {
+    report: Report,
+
+    pub fn jsonStringify(self: OptionsView, json: anytype) !void {
+        const options = self.report.options;
+
+        try json.write(.{
+            .selection = .{ .targets = self.report.targets, .sizes = options.sizes },
+            .seed = options.seed,
+            .sampling = .{
+                .samples = options.sampling.samples,
+                .attempt_factor = execution.attempt_factor,
+                .sample_time_ns = options.sampling.sample_time.nanos(),
+                .warmup_time_ns = options.sampling.warmup_time.nanos(),
+                .warmup_limit_ns = execution.warmup_limit.nanos(),
+            },
+            .cpu = options.cpu,
+            .counters = options.counters.slice(),
+        });
+    }
+};
+
+const ResultsView = struct {
+    run: *const Run,
+
+    pub fn jsonStringify(self: ResultsView, json: anytype) !void {
         try json.beginArray();
 
-        for (result.metrics.view()) |observation| {
-            try json.write(JsonMetric{ .observation = observation });
+        for (self.run.entries) |entry| {
+            const workload = entry.workload;
+
+            for (entry.results) |owned| {
+                try json.write(.{
+                    .id = workload.id,
+                    .group = workload.group,
+                    .case = workload.case,
+                    .workload = workload.name,
+                    .version = workload.info.version,
+                    .size = owned.size,
+                    .warmup = owned.warmup,
+                    .summary = owned.summary,
+                    .metrics = owned.metrics.slice(),
+                    .samples = owned.samples,
+                });
+            }
         }
 
         try json.endArray();
-        try json.endObject();
-    }
-};
-
-const JsonMetric = struct {
-    observation: Observation,
-
-    pub fn jsonStringify(self: JsonMetric, json: *std.json.Stringify) Writer.Error!void {
-        const observation = self.observation;
-        try json.beginObject();
-        try json.objectField("id");
-        try json.write(observation.id);
-        try json.objectField("label");
-        try json.write(observation.label);
-        try json.objectField("kind");
-        try json.write(std.meta.activeTag(observation.observation));
-        try json.objectField("value_type");
-        try json.write(observation.value_type);
-        switch (observation.observation) {
-            .counter => |value| {
-                try json.objectField("value");
-                try json.write(value);
-            },
-            .gauge => |value| {
-                try json.objectField("value");
-                if (value) |observed| {
-                    switch (observed) {
-                        .unsigned => |number| try json.write(number),
-                        .duration => |duration| try json.write(duration.nanos()),
-                        .signed => |number| try json.write(number),
-                        .float => |number| try json.write(number),
-                    }
-                } else {
-                    try json.write(null);
-                }
-            },
-        }
-        try json.endObject();
-    }
-};
-
-const Text = struct {
-    writer: *Writer,
-    depth: usize = 0,
-
-    pub fn init(writer: *Writer) Text {
-        return .{ .writer = writer };
-    }
-
-    pub fn section(self: Text, label: []const u8) Writer.Error!Text {
-        try self.indent();
-        try self.writer.writeAll(label);
-        try self.writer.writeByte('\n');
-
-        return .{ .writer = self.writer, .depth = self.depth + 1 };
-    }
-
-    pub fn field(self: Text, label: []const u8, comptime fmt: []const u8, args: anytype) Writer.Error!void {
-        try self.indent();
-        try self.writer.writeAll(label);
-        try self.writer.writeAll(": ");
-        try self.writer.print(fmt, args);
-        try self.writer.writeByte('\n');
-    }
-
-    pub fn blank(self: Text) Writer.Error!void {
-        try self.writer.writeByte('\n');
-    }
-
-    fn indent(self: Text) Writer.Error!void {
-        for (0..self.depth) |_| {
-            try self.writer.writeAll("  ");
-        }
     }
 };
 
 pub const unit = struct {
-    const stdx = @import("stdx");
+    const testing = std.testing;
 
-    const Duration = stdx.time.Duration;
+    const Sample = result.Sample;
+    const Summary = result.Summary;
 
-    test "help and case reports propagate writer failures" {
-        var writer = Writer.failing;
-        try std.testing.expectError(error.WriteFailed, writeHelp(&writer));
-        try std.testing.expectError(error.WriteFailed, writeCases(&writer));
+    const fixture: Workload = .{
+        .id = "group.case.workload",
+        .group = "group",
+        .case = "case",
+        .name = "workload",
+        .info = .{ .version = 3, .sizes = &.{ 16, 1024 }, .description = "workload description" },
+        .measure = undefined,
+    };
+
+    fn sample(elapsed_ns: i64, cycles: u64, complete: bool) Sample {
+        var measured: Sample = .{ .elapsed = .fromNanos(elapsed_ns), .repetitions = 2, .count = 8 };
+        measured.counts.values.appendAssumeCapacity(cycles);
+        measured.counts.complete = complete;
+
+        return measured;
     }
 
-    test "JSON records value types and work labels without semantic units" {
-        var info = registry.cases[0].info;
-        info.label = "byte";
-        const snapshots = [_]Observation{
-            .{
-                .id = "copied",
-                .label = "Copied bytes",
-                .value_type = "u64",
-                .observation = .{ .counter = 12 },
-            },
-            .{
-                .id = "delay",
-                .label = "Delay",
-                .value_type = "Duration",
-                .observation = .{ .gauge = .{ .duration = Duration.fromNanos(42) } },
-            },
-            .{
-                .id = "ratio",
-                .label = "Ratio",
-                .value_type = "f32",
-                .observation = .{ .gauge = .{ .float = 0.25 } },
-            },
-        };
-        var owned: Result = blk: {
-            const samples = try std.testing.allocator.dupe(Sample, &.{
-                .{ .elapsed = .{ .ns = 24 }, .repetitions = 3, .count = 12 },
-            });
-            errdefer std.testing.allocator.free(samples);
-            const snapshot = try bench.Snapshot.init(std.testing.allocator, &snapshots);
-            break :blk .{
-                .options = .{
-                    .size = 4,
-                    .seed = 1,
-                    .samples = 1,
-                    .sample_time = .{ .ns = 100 },
-                    .warmup_time = .{ .ns = 0 },
-                },
-                .samples = samples,
-                .metrics = snapshot,
-            };
-        };
-        defer owned.deinit(std.testing.allocator);
+    fn owned(size: usize, samples: []const Sample) !Result {
+        var metrics: @FieldType(Result, "metrics") = .{};
+        metrics.appendSlice(&.{
+            .{ .name = "storage_bytes", .value = .{ .unsigned = size * 8 } },
+            .{ .name = "load", .value = .none },
+        }) catch unreachable;
 
+        return .{
+            .size = size,
+            .warmup = .{ .elapsed = .fromNanos(500), .outcome = .settled },
+            .samples = samples,
+            .summary = try Summary.init(testing.allocator, samples),
+            .metrics = metrics,
+        };
+    }
+
+    const small = [_]Sample{ sample(100, 80, true), sample(200, 160, true), sample(900, 999, false) };
+    const large = [_]Sample{ sample(400, 320, true), sample(400, 320, true) };
+    const rejected = [_]Sample{ sample(300, 240, false), sample(500, 400, false) };
+
+    fn render(format: Report.Format, buffer: []u8) ![]const u8 {
+        var results = [_]Result{ try owned(16, &small), try owned(1024, &large), try owned(4096, &rejected) };
+        results[1].warmup.outcome = .unsettled;
+
+        var entries = [_]Run.Entry{.{ .workload = &fixture, .results = &results }};
+        const run: Run = .{ .cpu = null, .entries = &entries };
+
+        var options: Options = .{ .sampling = .{ .samples = 2 } };
+        options.counters.appendAssumeCapacity(.cycles);
+
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+
+        var writer = Writer.fixed(buffer);
+        const report: Report = .{
+            .run = &run,
+            .options = &options,
+            .targets = &.{.{ .workload = &fixture }},
+        };
+        try report.write(arena.allocator(), &writer, format);
+
+        return writer.buffered();
+    }
+
+    test "text renders one row per size with timing, counter, and metric columns" {
         var buffer: [4096]u8 = undefined;
-        var writer = Writer.fixed(&buffer);
-        try std.json.Stringify.value(
-            JsonResult{
-                .info = info,
-                .result = &owned,
-            },
-            .{},
-            &writer,
-        );
+        const output = try render(.text, &buffer);
 
-        const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, writer.buffered(), .{});
-        defer parsed.deinit();
+        const expected_table =
+            "\ngroup.case.workload v3\n  workload description\n" ++
+            "  Size  Samples  Batch  Median ns  Spread %  Min ns  cycles  storage_bytes  load\n" ++
+            "  16        2/3      2     18.750     33.33  12.500  15.000            128     -\n" ++
+            "  1024      2/2      2     50.000      0.00  50.000  40.000           8192     -\n" ++
+            "  4096      0/2      2     50.000     25.00  37.500  40.000          32768     -\n" ++
+            "  warning: size 16: spread exceeds 2%\n" ++
+            "  warning: size 1024: warmup reached its limit before timings settled\n" ++
+            "  warning: size 4096: 0 of 2 samples accepted\n" ++
+            "  warning: size 4096: summary includes rejected samples\n" ++
+            "  warning: size 4096: spread exceeds 2%\n";
 
-        const object = parsed.value.object;
-        try std.testing.expectEqualStrings("byte", object.get("label").?.string);
-
-        try std.testing.expect(!object.contains("implementation"));
-        try std.testing.expect(!object.contains("statistics"));
-        try std.testing.expect(!object.contains("sample_repetitions"));
-        try std.testing.expect(!object.contains("repetitions_per_sample"));
-        try std.testing.expect(!object.contains("size"));
-        try std.testing.expect(!object.contains("pmc_events"));
-        try std.testing.expect(!object.contains("execution"));
-        const options = object.get("options").?.object;
-        try std.testing.expectEqual(@as(i64, 4), options.get("size").?.integer);
-        try std.testing.expectEqual(@as(i64, 1), options.get("seed").?.integer);
-        try std.testing.expectEqual(@as(i64, 1), options.get("samples").?.integer);
-        try std.testing.expectEqual(@as(i64, 100), options.get("sample_time").?.object.get("ns").?.integer);
-        try std.testing.expectEqual(@as(i64, 0), options.get("warmup_time").?.object.get("ns").?.integer);
-
-        const metrics = object.get("metrics").?.array.items;
-        try std.testing.expectEqualStrings("counter", metrics[0].object.get("kind").?.string);
-        try std.testing.expectEqualStrings("u64", metrics[0].object.get("value_type").?.string);
-        try std.testing.expectEqual(@as(i64, 12), metrics[0].object.get("value").?.integer);
-        try std.testing.expectEqualStrings("Duration", metrics[1].object.get("value_type").?.string);
-        try std.testing.expectEqual(@as(i64, 42), metrics[1].object.get("value").?.integer);
-        try std.testing.expectEqualStrings("gauge", metrics[2].object.get("kind").?.string);
-        try std.testing.expectEqual(@as(f64, 0.25), metrics[2].object.get("value").?.float);
-
-        const sample = object.get("samples").?.array.items[0].object;
-        try std.testing.expectEqual(@as(i64, 24), sample.get("elapsed_ns").?.integer);
-        try std.testing.expectEqual(@as(i64, 3), sample.get("repetitions").?.integer);
-        try std.testing.expectEqual(@as(i64, 12), sample.get("count").?.integer);
-        const pmcs = sample.get("pmcs").?.object;
-        try std.testing.expectEqual(@as(usize, 0), pmcs.get("counts").?.array.items.len);
-        try std.testing.expectEqual(@as(i64, 0), pmcs.get("time_enabled_ns").?.integer);
-        try std.testing.expectEqual(@as(i64, 0), pmcs.get("time_running_ns").?.integer);
-        try std.testing.expectEqual(@as(usize, 0), options.get("pmcs").?.array.items.len);
-        try std.testing.expect(options.get("cpu").? == .null);
-        try std.testing.expect(object.get("placement").? == .null);
+        try testing.expect(std.mem.endsWith(u8, output, expected_table));
+        try testing.expect(std.mem.indexOf(u8, output, "cpu: not pinned\n") != null);
     }
 
-    test "JSON retains resolved options placement and sample scheduling times" {
-        const counts = [_]u64{987};
-        var samples = [_]Sample{.{
-            .elapsed = .{ .ns = 100 },
-            .repetitions = 2,
-            .count = 8,
-            .pmcs = .{
-                .counts = &counts,
-                .time_enabled_ns = 90,
-                .time_running_ns = 90,
-            },
-        }};
-        var result: Result = .{
-            .options = .{
-                .size = 4,
-                .seed = 2,
-                .samples = 1,
-                .sample_time = .{ .ns = 100 },
-                .warmup_time = .{ .ns = 0 },
-                .cpu = 3,
-                .pmcs = &.{.{ .raw = .{
-                    .label = "raw cycles",
-                    .encoding = .{ .type = 4, .config = 60, .config1 = 7, .config2 = 9 },
-                } }},
-            },
-            .samples = &samples,
-            .metrics = try bench.Snapshot.init(std.testing.allocator, &.{}),
-            .placement = .{
-                .affinity = .{},
-                .cpu = .{ .vendor = "GenuineIntel".*, .family = 6, .model = 42, .stepping = 7 },
-            },
-        };
-        defer result.metrics.deinit(std.testing.allocator);
-        result.placement.?.affinity.words[0] = 8;
-        var results = [_]Result{result};
-        const cases = [_]CaseResult{.{ .id = registry.cases[0].info.id, .results = &results }};
-        const report: RunReport = .{
-            .config = .{
-                .cases = &.{},
-                .sizes = &.{},
-                .seed = 1,
-                .samples = 1,
-                .sample_ns = 100,
-                .warmup_ns = 0,
-                .format = .json,
-                .output = null,
-                .smoke = false,
-            },
-            .provenance = Provenance.collect(),
-            .clock = .{ .resolution_ns = 1 },
-            .cases = &cases,
-            .warnings = &.{},
-        };
+    test "JSON records schema, config, platform, and every sample" {
         var buffer: [16384]u8 = undefined;
-        var writer = Writer.fixed(&buffer);
-        try report.writeJson(&writer);
-        const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, writer.buffered(), .{});
+        const output = try render(.json, &buffer);
+
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, output, .{});
         defer parsed.deinit();
-        try std.testing.expectEqual(@as(i64, 8), parsed.value.object.get("schema_version").?.integer);
-        const object = parsed.value.object.get("results").?.array.items[0].object;
-        try std.testing.expect(!object.contains("size"));
-        try std.testing.expect(!object.contains("pmc_events"));
-        try std.testing.expect(!object.contains("execution"));
-        const options = object.get("options").?.object;
-        try std.testing.expectEqual(@as(i64, 4), options.get("size").?.integer);
-        try std.testing.expectEqual(@as(i64, 2), options.get("seed").?.integer);
-        try std.testing.expectEqual(@as(i64, 1), options.get("samples").?.integer);
-        try std.testing.expectEqual(@as(i64, 100), options.get("sample_time").?.object.get("ns").?.integer);
-        try std.testing.expectEqual(@as(i64, 0), options.get("warmup_time").?.object.get("ns").?.integer);
-        const raw = options.get("pmcs").?.array.items[0].object.get("raw").?.object;
-        try std.testing.expectEqualStrings("raw cycles", raw.get("label").?.string);
-        const encoding = raw.get("encoding").?.object;
-        try std.testing.expectEqual(@as(i64, 4), encoding.get("type").?.integer);
-        try std.testing.expectEqual(@as(i64, 60), encoding.get("config").?.integer);
-        try std.testing.expectEqual(@as(i64, 7), encoding.get("config1").?.integer);
-        try std.testing.expectEqual(@as(i64, 9), encoding.get("config2").?.integer);
-        const placement = object.get("placement").?.object;
-        try std.testing.expectEqual(@as(i64, 3), options.get("cpu").?.integer);
-        try std.testing.expect(!placement.contains("requested_cpu"));
-        try std.testing.expect(!placement.contains("user_only"));
-        try std.testing.expectEqual(@as(i64, 8), placement.get("affinity").?.object.get("words").?.array.items[0].integer);
-        try std.testing.expectEqual(@as(i64, 42), placement.get("cpu").?.object.get("model").?.integer);
-        const pmcs = object.get("samples").?.array.items[0].object.get("pmcs").?.object;
-        try std.testing.expectEqual(@as(i64, 987), pmcs.get("counts").?.array.items[0].integer);
-        try std.testing.expectEqual(@as(i64, 90), pmcs.get("time_enabled_ns").?.integer);
-        try std.testing.expectEqual(@as(i64, 90), pmcs.get("time_running_ns").?.integer);
-        writer = Writer.fixed(&buffer);
-        try RunReport.writeTextExecution(&result, Text.init(&writer));
-        try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "Requested CPU: 3\n") != null);
-        try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "Effective affinity: 3\n") != null);
-        try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "CPU vendor: GenuineIntel\n") != null);
-        try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "User-only counters: true\n") != null);
-        writer = Writer.fixed(&buffer);
-        try RunReport.writeTextCounters(&result, Text.init(&writer));
-        try std.testing.expectEqualStrings(
-            "  Counters per count\n    raw cycles: min 123.375, max 123.375\n\n",
-            writer.buffered(),
-        );
-        result.options.pmcs = &.{};
-        writer = Writer.fixed(&buffer);
-        try RunReport.writeTextCounters(&result, Text.init(&writer));
-        try std.testing.expectEqual(@as(usize, 0), writer.buffered().len);
-        writer = Writer.fixed(&buffer);
-        try RunReport.writeTextExecution(&result, Text.init(&writer));
-        try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "User-only counters:") == null);
-        result.placement = null;
-        writer = Writer.fixed(&buffer);
-        try RunReport.writeTextExecution(&result, Text.init(&writer));
-        try std.testing.expectEqual(@as(usize, 0), writer.buffered().len);
+
+        const root = parsed.value.object;
+        try testing.expectEqual(@as(i64, schema_version), root.get("schema_version").?.integer);
+        try testing.expectEqualStrings(@tagName(builtin.os.tag), root.get("platform").?.object.get("os").?.string);
+
+        const config = root.get("config").?.object;
+        try testing.expectEqualStrings("cycles", config.get("counters").?.array.items[0].string);
+
+        const targets = config.get("selection").?.object.get("targets").?.array.items;
+        try testing.expectEqualStrings("group.case.workload", targets[0].string);
+
+        const results = root.get("results").?.array.items;
+        try testing.expectEqual(@as(usize, 3), results.len);
+
+        const first = results[0].object;
+        try testing.expectEqualStrings("group.case.workload", first.get("id").?.string);
+        try testing.expectEqualStrings("workload", first.get("workload").?.string);
+        try testing.expectEqual(@as(i64, 16), first.get("size").?.integer);
+        try testing.expectEqual(@as(f64, 18.75), first.get("summary").?.object.get("median").?.float);
+
+        const metrics = first.get("metrics").?.array.items;
+        try testing.expectEqualStrings("storage_bytes", metrics[0].object.get("name").?.string);
+        try testing.expectEqual(@as(i64, 128), metrics[0].object.get("value").?.integer);
+        try testing.expect(metrics[1].object.get("value").? == .null);
+
+        const samples = first.get("samples").?.array.items;
+        try testing.expectEqual(@as(usize, 3), samples.len);
+        try testing.expect(!samples[2].object.get("accepted").?.bool);
+        try testing.expect(!samples[2].object.get("counts").?.object.get("complete").?.bool);
     }
 };

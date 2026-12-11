@@ -2,9 +2,13 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
+const MaskIntContract = contract.Int(.{ .signedness = .unsigned, .bits = .{ .min = 1 } });
+
 /// Requirements: `T` is a non-zero-width unsigned integer and `count <= @bitSizeOf(T)`.
 pub fn low(comptime T: type, count: usize) T {
-    comptime requireUnsignedInt(T);
+    comptime MaskIntContract.require(T);
     std.debug.assert(count <= @bitSizeOf(T));
 
     if (count == @bitSizeOf(T)) {
@@ -17,7 +21,7 @@ pub fn low(comptime T: type, count: usize) T {
 
 /// Requirements: `T` is a non-zero-width unsigned integer and `index < @bitSizeOf(T)`.
 pub fn single(comptime T: type, index: usize) T {
-    comptime requireUnsignedInt(T);
+    comptime MaskIntContract.require(T);
     std.debug.assert(index < @bitSizeOf(T));
     const shift: std.math.Log2Int(T) = @intCast(index);
     return @as(T, 1) << shift;
@@ -25,7 +29,7 @@ pub fn single(comptime T: type, index: usize) T {
 
 /// Requirements: `T` is a non-zero-width unsigned integer, `first <= last`, and `last < @bitSizeOf(T)`.
 pub fn range(comptime T: type, first: usize, last: usize) T {
-    comptime requireUnsignedInt(T);
+    comptime MaskIntContract.require(T);
     std.debug.assert(first <= last);
     std.debug.assert(last < @bitSizeOf(T));
 
@@ -99,10 +103,3 @@ pub const unit = struct {
         }
     }
 };
-
-fn requireUnsignedInt(comptime T: type) void {
-    const info = @typeInfo(T);
-    if (info != .int or info.int.signedness != .unsigned or info.int.bits == 0) {
-        @compileError("bits.mask requires a non-zero-width unsigned integer type");
-    }
-}

@@ -1,7 +1,7 @@
 # `time.Instant`, `time.Duration`, and `time.Clock`
 
 `Instant` and `Duration` represent nanosecond time values.
-`Clock.Monotonic(Backend)` adapts a caller-supplied monotonic clock.
+`Clock(Backend)` adapts a caller-supplied monotonic clock.
 
 ## Time values
 
@@ -27,18 +27,20 @@ Value operations take O(1) time without allocation or waiting.
 ## Clock backend and ownership
 
 A backend provides `pub fn now(self: *Backend) Instant`. It may also provide
-`pub fn sleep(self: *Backend, delta: Duration) void`. The factory rejects a
-missing or incorrectly typed `now`, or an incorrectly typed declared
-`sleep`, at compile time. Error-union returns are invalid.
+`pub fn sleep(self: *Backend, delta: Duration) void`. `Backend` can be the
+backend type or a pointer to it. `Clock(Backend)` rejects a missing or
+incorrectly typed `now`, or an incorrectly typed declared `sleep`, at
+compile time. Error-union returns are invalid.
 
-`Clock.Monotonic(Backend).init(backend)` stores the backend by value.
+`Clock(Backend).init(backend)` stores `backend` by value. A pointer backend
+shares the referenced state with the caller.
 Keep referenced resources live and serialize conflicting access.
 Backend readings MUST be non-decreasing within a consistent clock domain and epoch.
 
 ## Reading and sleeping
 
-`Clock.Monotonic(Backend).now()` returns one backend reading.
-`Clock.Monotonic(Backend).sleep(delta)` forwards a non-negative duration once,
+`Clock(Backend).now()` returns one backend reading.
+`Clock(Backend).sleep(delta)` forwards a non-negative duration once,
 including zero, and exists when the backend provides `sleep`.
 Sleep granularity, interruption, and early return follow backend policy.
 

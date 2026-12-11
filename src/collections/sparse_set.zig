@@ -2,17 +2,12 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 const Allocator = std.mem.Allocator;
 
 pub fn SparseSet(comptime T: type) type {
-    switch (@typeInfo(T)) {
-        .int => |integer| {
-            if (integer.signedness != .unsigned or integer.bits == 0 or integer.bits > @bitSizeOf(usize)) {
-                @compileError("SparseSet requires an unsigned integer with 1..usize bits");
-            }
-        },
-        else => @compileError("SparseSet requires an unsigned integer with 1..usize bits"),
-    }
+    contract.Int(.{ .signedness = .unsigned, .bits = .{ .min = 1, .max = @bitSizeOf(usize) } }).require(T);
 
     return struct {
         pub const Bounded = struct {

@@ -9,10 +9,8 @@ and signed remaining-time queries.
 `Deadline.from(instant)` preserves the instant's nanosecond count.
 `Deadline.instant()` returns that count as an `Instant`.
 
-Clock arguments follow the [monotonic clock contract](monotonic.md): an
-infallible `pub fn now(self: *Self) Instant`. Invalid signatures fail at
-compile time. A bare backend or `Clock.Monotonic(Backend)` wrapper can supply
-the clock. The caller MUST use the same clock domain and epoch for
+A clock argument is a [monotonic clock](monotonic.md) backend or a
+`Clock(Backend)` wrapper. The caller MUST use the same clock domain and epoch for
 construction and every subsequent query.
 
 ## Construction and queries

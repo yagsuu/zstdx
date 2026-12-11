@@ -9,12 +9,11 @@ means `stdx.cpu.PerCpu.Bounded(T)`. `Store` denotes either resulting type.
 ## Storage and construction
 
 Both variants expose `Padded` as `stdx.layout.cache.CachePad(T)`. Each slot holds
-its payload in `Padded.value`. `T` must have nonzero size, must not be `void`, and
-must have natural alignment no greater than `std.atomic.cache_line`.
+its payload in `Padded.value`. `T` must have nonzero size.
 
-Slots have cache-line alignment and a stride of `@sizeOf(Padded)`, a multiple of
-`std.atomic.cache_line`. Adjacent slots occupy disjoint cache lines according to
-that target-defined size.
+Slots have at least `stdx.layout.cache.line.isolation_size` alignment and a
+stride of `@sizeOf(Padded)`, a multiple of `line.isolation_size`. Adjacent slots
+are at least `line.isolation_size` bytes apart.
 
 | Variant | Storage | Construction |
 | --- | --- | --- |

@@ -12,7 +12,7 @@ pub fn build(b: *std.Build) void {
     _ = Modules.init(b, target, optimize, .public);
     const test_modules = Modules.init(b, b.graph.host, .debug, .private);
 
-    bench.add(b);
+    bench.add(b, &test_modules);
 
     const unit_step = testing.addUnitTests(b, &test_modules);
     const integration_step = testing.addIntegrationTests(b, &test_modules);
@@ -20,5 +20,5 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run all tests");
     test_step.dependOn(unit_step);
     test_step.dependOn(integration_step);
-    test_step.dependOn(bench.addTests(b));
+    test_step.dependOn(bench.addTests(b, &test_modules));
 }

@@ -2,11 +2,15 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
+const AlignmentIntContract = contract.Int(.{ .signedness = .unsigned });
+
 pub const OverflowError = error{Overflow};
 
 /// Asserts that `alignment` is non-zero and a power of two.
 pub fn alignUp(comptime T: type, value: T, alignment: T) OverflowError!T {
-    comptime requireUnsignedInt(T);
+    comptime AlignmentIntContract.require(T);
     std.debug.assert(alignment != 0 and std.math.isPowerOfTwo(alignment));
 
     const mask = alignment - 1;
@@ -16,14 +20,14 @@ pub fn alignUp(comptime T: type, value: T, alignment: T) OverflowError!T {
 
 /// Asserts that `alignment` is non-zero and a power of two.
 pub fn alignDown(comptime T: type, value: T, alignment: T) T {
-    comptime requireUnsignedInt(T);
+    comptime AlignmentIntContract.require(T);
     std.debug.assert(alignment != 0 and std.math.isPowerOfTwo(alignment));
     return value & ~(alignment - 1);
 }
 
 /// Asserts that `alignment` is non-zero and a power of two.
 pub fn isAligned(comptime T: type, value: T, alignment: T) bool {
-    comptime requireUnsignedInt(T);
+    comptime AlignmentIntContract.require(T);
     std.debug.assert(alignment != 0 and std.math.isPowerOfTwo(alignment));
     return (value & (alignment - 1)) == 0;
 }
@@ -36,16 +40,9 @@ pub fn alignUpDelta(comptime T: type, value: T, alignment: T) OverflowError!T {
 
 /// Asserts that `alignment` is non-zero and a power of two.
 pub fn alignDownDelta(comptime T: type, value: T, alignment: T) T {
-    comptime requireUnsignedInt(T);
+    comptime AlignmentIntContract.require(T);
     std.debug.assert(alignment != 0 and std.math.isPowerOfTwo(alignment));
     return value & (alignment - 1);
-}
-
-fn requireUnsignedInt(comptime T: type) void {
-    const info = @typeInfo(T);
-    if (info != .int or info.int.signedness != .unsigned) {
-        @compileError("alignment helpers require an unsigned integer type");
-    }
 }
 
 pub const unit = struct {

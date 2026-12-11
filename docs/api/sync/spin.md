@@ -10,16 +10,17 @@ Each primitive supplies its own `State` and `Token` types. A backend declares
 an explicit `WaitError` error set, `Backend.wait()`, and `Backend.wakeAll()`.
 `error{}` is valid. `anyerror` is not.
 
-The required call shape is:
+Required declarations:
 
 ```zig
-backend.wait(state, observed) // WaitError!void
-backend.wakeAll(state)       // void
+pub const WaitError = error{...};
+pub fn wait(self: *Backend, state: *const State, observed: Token) WaitError!void;
+pub fn wakeAll(self: *Backend, state: *const State) void;
 ```
 
-Here `state` is a `*const State` identifying the primitive instance, and
-`observed` is a `Token` captured by that primitive. Methods can accept the
-concrete types or compatible generic parameters.
+`state` identifies the primitive instance. `observed` is a token that the
+primitive captured. `state` and `observed` can be generic parameters. A
+different signature causes a compile error.
 
 Primitives store the backend by value. A backend can reference shared resources,
 whose ownership and synchronization remain with the caller. The caller MUST
@@ -74,6 +75,6 @@ Interrupt and NMI callers MUST ensure progress can occur while they spin.
 ## References
 
 - [Spin backend](../../../src/sync/backend/spin.zig)
-- [Backend declaration validation](../../../src/sync/backend/impl.zig)
+- [Backend declaration validation](../../../src/sync/backend/contract.zig)
 - [Signal](signal.md)
 - [Latch](latch.md)

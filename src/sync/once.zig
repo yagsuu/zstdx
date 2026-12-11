@@ -4,12 +4,12 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const debug = @import("core").debug;
-const BackendImpl = @import("backend/impl.zig");
+const WaitBackendContract = @import("backend/contract.zig").WaitBackendContract;
 
 /// blocking backends must enroll and recheck before parking
 /// initialize before sharing; do not copy or move a shared initializer
 pub fn Once(comptime Backend: type) type {
-    comptime BackendImpl.requireBackend(Backend, "Once(Backend)");
+    WaitBackendContract.require(Backend);
 
     return struct {
         state: State,

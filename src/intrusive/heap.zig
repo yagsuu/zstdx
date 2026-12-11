@@ -2,13 +2,16 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
 const debug = @import("core").debug;
 
-pub fn Heap(
-    comptime T: type,
-    comptime field: []const u8,
-    comptime less: fn (lhs: *const T, rhs: *const T) bool,
-) type {
+fn PriorityContextContract(comptime T: type) type {
+    return contract.Contract("priority context", .{ .declarations = .{
+        .lessThan = fn (contract.Self, *const T, *const T) bool,
+    } });
+}
+
+pub fn Heap(comptime T: type, comptime Context: type, comptime field: []const u8) type {
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             if (info.layout == .@"packed") @compileError("Heap requires an addressable Node field");
@@ -19,14 +22,17 @@ pub fn Heap(
     if (!@hasField(T, field)) @compileError("Heap node field does not exist");
     if (@FieldType(T, field) != Node) @compileError("Heap node field must have type intrusive.heap.Node");
 
+    PriorityContextContract(T).require(Context);
+
     return struct {
         root: ?*Node = null,
         count: usize = 0,
+        context: Context,
 
         const Self = @This();
 
-        pub fn init() Self {
-            return .{};
+        pub fn init(context: Context) Self {
+            return .{ .context = context };
         }
 
         pub fn len(self: *const Self) usize {
@@ -207,7 +213,7 @@ pub fn Heap(
 
             var moved = false;
             while (node.parent) |parent| {
-                if (!less(@fieldParentPtr(field, node), @fieldParentPtr(field, parent))) break;
+                if (!self.context.lessThan(@fieldParentPtr(field, node), @fieldParentPtr(field, parent))) break;
                 self.swapWithParent(node);
                 moved = true;
             }
@@ -222,12 +228,12 @@ pub fn Heap(
             while (node.left) |left| {
                 var child = left;
                 if (node.right) |right| {
-                    if (less(@fieldParentPtr(field, right), @fieldParentPtr(field, left))) {
+                    if (self.context.lessThan(@fieldParentPtr(field, right), @fieldParentPtr(field, left))) {
                         child = right;
                     }
                 }
 
-                if (!less(@fieldParentPtr(field, child), @fieldParentPtr(field, node))) {
+                if (!self.context.lessThan(@fieldParentPtr(field, child), @fieldParentPtr(field, node))) {
                     break;
                 }
 
@@ -284,13 +290,13 @@ pub fn Heap(
 
             if (node.left) |left| {
                 std.debug.assert(left.parent == node);
-                std.debug.assert(!less(@fieldParentPtr(field, left), @fieldParentPtr(field, node)));
+                std.debug.assert(!self.context.lessThan(@fieldParentPtr(field, left), @fieldParentPtr(field, node)));
                 std.debug.assert(node.right != left);
             }
 
             if (node.right) |right| {
                 std.debug.assert(right.parent == node);
-                std.debug.assert(!less(@fieldParentPtr(field, right), @fieldParentPtr(field, node)));
+                std.debug.assert(!self.context.lessThan(@fieldParentPtr(field, right), @fieldParentPtr(field, node)));
             }
         }
 
@@ -403,12 +409,16 @@ pub const unit = struct {
         priority: i32,
         node: Node = .{},
         other_node: Node = .{},
+    };
 
-        fn less(lhs: *const Item, rhs: *const Item) bool {
+    const Ascending = struct {
+        pub fn lessThan(_: Ascending, lhs: *const Item, rhs: *const Item) bool {
             return lhs.priority < rhs.priority;
         }
+    };
 
-        fn greater(lhs: *const Item, rhs: *const Item) bool {
+    const Descending = struct {
+        pub fn lessThan(_: Descending, lhs: *const Item, rhs: *const Item) bool {
             return lhs.priority > rhs.priority;
         }
     };
@@ -418,12 +428,28 @@ pub const unit = struct {
         present: bool = false,
     };
 
-    const Items = Heap(Item, "node", Item.less);
-    const OtherItems = Heap(Item, "other_node", Item.less);
-    const MaxItems = Heap(Item, "other_node", Item.greater);
+    const Items = Heap(Item, Ascending, "node");
+    const OtherItems = Heap(Item, Ascending, "other_node");
+    const MaxItems = Heap(Item, Descending, "other_node");
+
+    test "priority contexts take read-only object pointers" {
+        const ByValue = struct {
+            pub fn lessThan(_: @This(), lhs: Item, rhs: Item) bool {
+                return lhs.priority < rhs.priority;
+            }
+        };
+        const name = @typeName(ByValue);
+        const item = @typeName(Item);
+
+        try testing.expectEqualStrings(
+            name ++ ".lessThan: expected fn (" ++ name ++ ", *const " ++ item ++ ", *const " ++ item ++
+                ") bool, found fn (" ++ name ++ ", " ++ item ++ ", " ++ item ++ ") bool",
+            comptime PriorityContextContract(Item).check(ByValue).?,
+        );
+    }
 
     test "intrusive heap detaches nodes across singleton transitions" {
-        var items: Items = .{};
+        var items = Items.init(.{});
         var item: Item = .{ .priority = 7 };
 
         const read_only: *const Items = &items;
@@ -471,8 +497,8 @@ pub const unit = struct {
         const expected = [_]i32{ -1, -1, 0, 2, 3, 3, 9 };
 
         var storage: [priorities.len]Item = undefined;
-        var minimum = Items.init();
-        var maximum = MaxItems.init();
+        var minimum = Items.init(.{});
+        var maximum = MaxItems.init(.{});
 
         for (&storage, priorities) |*item, priority| {
             item.* = .{ .priority = priority };
@@ -502,7 +528,7 @@ pub const unit = struct {
 
     test "intrusive heap preserves objects through updates and replacement" {
         var storage: [7]Item = undefined;
-        var items = Items.init();
+        var items = Items.init(.{});
 
         for (&storage, 0..) |*item, index| {
             item.* = .{ .priority = @intCast(index) };
@@ -536,7 +562,7 @@ pub const unit = struct {
 
         for ([_]usize{ 2, 3, 7 }) |count| {
             for (0..count) |removed| {
-                var fresh = Items.init();
+                var fresh = Items.init(.{});
                 for (storage[0..count], 0..) |*item, index| {
                     item.* = .{ .priority = @intCast(index) };
                     fresh.insert(item);
@@ -565,8 +591,8 @@ pub const unit = struct {
     }
 
     test "contract: intrusive heap memberships remain independent" {
-        var first = Items.init();
-        var second = OtherItems.init();
+        var first = Items.init(.{});
+        var second = OtherItems.init(.{});
 
         var storage = [_]Item{
             .{ .priority = 3 },
@@ -620,7 +646,7 @@ pub const unit = struct {
 
         var storage: [33]Item = undefined;
         var reference: [storage.len]ReferenceItem = @splat(.{});
-        var items = Items.init();
+        var items = Items.init(.{});
         var random = std.Random.DefaultPrng.init(0x8e9142b7);
 
         const rng = random.random();

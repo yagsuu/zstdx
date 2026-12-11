@@ -4,12 +4,12 @@ const std = @import("std");
 
 const debug = @import("core").debug;
 
-const BackendImpl = @import("backend/impl.zig");
+const WaitBackendContract = @import("backend/contract.zig").WaitBackendContract;
 
 /// blocking backends must enroll and recheck before parking
 /// state reads acquire; only the final arrival wakes waiters
 pub fn Latch(comptime Backend: type) type {
-    comptime BackendImpl.requireBackend(Backend, "Latch(Backend)");
+    WaitBackendContract.require(Backend);
 
     return struct {
         pub const WaitError = Backend.WaitError;

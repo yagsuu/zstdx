@@ -14,8 +14,9 @@ The caller owns resources held by keys, values, and context, including borrowed
 string bytes. Map operations do not release these resources. Zero-sized values
 are supported.
 
-The context implements `hash(self, key) u64` and `eql(self, a, b) bool`. Equal keys
-must produce equal hashes. Hashes need distributed entropy in both the low bits
+The context implements `hash(self, key) u64` and `eql(self, a, b) bool` under the
+[context rules](../contexts.md). Keys are passed by value, so standard-library
+hash contexts are valid. Hashes need distributed entropy in both the low bits
 and high seven bits. Keep context behavior and stored key contents consistent
 while entries are present. The map does not prevent hash collision attacks.
 
@@ -24,11 +25,11 @@ while entries are present. The map does not prevent hash collision attacks.
 | Operation | Contract |
 | --- | --- |
 | `Map.get(key)` / `Map.getMut(key)` | Return a read-only / mutable value pointer, or `null` for an absent key |
-| `Map.put(allocator, key, value)` | Inserts or updates a value. Updates retain the stored key |
-| `Map.getOrPut(allocator, key)` | Returns `found_existing`, a read-only key pointer, and a mutable value pointer. A new value is undefined and must be initialized before reading or exposing it |
+| `Map.insert(allocator, key, value)` | Stores a new entry and returns `null`. For an existing key, replaces the value and returns the previous value. Replacement retains the stored key |
+| `Map.getOrInsert(allocator, key)` | Returns `found`, a read-only key pointer, and a mutable value pointer. A new value is undefined and must be initialized before reading or exposing it |
 
 Existing-key operations do not allocate or rebuild storage.
-`Map.putAssumeCapacity()` and `Map.getOrPutAssumeCapacity()` do not allocate.
+`Map.insertAssumeCapacity()` and `Map.getOrInsertAssumeCapacity()` do not allocate.
 For an absent key, the caller must provide `Map.remaining() > 0`.
 Existing keys require no remaining capacity.
 

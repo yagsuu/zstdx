@@ -11,6 +11,7 @@ pub const Be = endian.Be;
 
 pub const CacheAlign = cache.CacheAlign;
 pub const CachePad = cache.CachePad;
+pub const CacheLine = cache.Line;
 
 pub const Struct = @import("struct.zig").Struct;
 

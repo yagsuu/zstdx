@@ -2,9 +2,10 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
 const debug = @import("core").debug;
 
-/// nanoseconds since the backend epoch
+/// Nanoseconds since the backend epoch
 pub const Instant = enum(u64) {
     zero = 0,
     _,
@@ -39,7 +40,7 @@ pub const Instant = enum(u64) {
     }
 };
 
-/// signed nanoseconds
+/// Signed nanoseconds
 pub const Duration = enum(i64) {
     _,
 
@@ -79,34 +80,19 @@ pub const Duration = enum(i64) {
     }
 };
 
-pub const Clock = struct {
-    pub fn Monotonic(comptime Backend: type) type {
-        Impl.requireClock(Backend, "Clock.Monotonic backend");
+const ClockBackendContract = contract.Contract("clock backend", .{ .declarations = .{
+    .now = fn (*contract.Self) Instant,
+    .sleep = contract.optional(fn (*contract.Self, Duration) void),
+} });
 
-        const checks = debug.checksEnabled();
+pub fn Clock(comptime Backend: type) type {
+    const Target = Receiver(Backend);
 
-        if (!@hasDecl(Backend, "sleep")) {
-            return struct {
-                backend: Backend,
-                last: if (checks) Instant else void,
+    ClockBackendContract.require(Target);
 
-                const Self = @This();
+    const checks = debug.checksEnabled();
 
-                pub fn init(backend: Backend) Self {
-                    return .{
-                        .backend = backend,
-                        .last = if (checks) Instant.zero else {},
-                    };
-                }
-
-                pub fn now(self: *Self) Instant {
-                    return Impl.now(Self, self);
-                }
-            };
-        }
-
-        Impl.requireSleep(Backend);
-
+    if (!@hasDecl(Target, "sleep")) {
         return struct {
             backend: Backend,
             last: if (checks) Instant else void,
@@ -121,84 +107,54 @@ pub const Clock = struct {
             }
 
             pub fn now(self: *Self) Instant {
-                return Impl.now(Self, self);
-            }
-
-            pub fn sleep(self: *Self, delta: Duration) void {
-                if (checks) {
-                    std.debug.assert(delta.nanos() >= 0);
-                }
-                self.backend.sleep(delta);
+                return read(Self, self);
             }
         };
     }
 
-    pub const Impl = struct {
-        pub fn requireClock(comptime C: type, comptime kind: []const u8) void {
-            const T = switch (@typeInfo(C)) {
-                .pointer => |pointer| pointer.child,
-                else => C,
+    return struct {
+        backend: Backend,
+        last: if (checks) Instant else void,
+
+        const Self = @This();
+
+        pub fn init(backend: Backend) Self {
+            return .{
+                .backend = backend,
+                .last = if (checks) Instant.zero else {},
             };
-
-            if (!@hasDecl(T, "now")) {
-                @compileError(kind ++ ": missing pub fn now(*Self) Instant");
-            }
-
-            const info = switch (@typeInfo(@TypeOf(T.now))) {
-                .@"fn" => |info| info,
-                else => @compileError(kind ++ ": now must be a function"),
-            };
-
-            if (info.param_types.len != 1) {
-                @compileError(kind ++ ": now must take exactly one argument (*Self)");
-            }
-
-            const receiver = info.param_types[0] orelse
-                @compileError(kind ++ ": now must take (*Self), not anytype");
-
-            if (receiver != *T) {
-                @compileError(kind ++ ": now must take *" ++ @typeName(T));
-            }
-
-            const Return = info.return_type orelse
-                @compileError(kind ++ ": now must return Instant");
-
-            if (Return != Instant) {
-                @compileError(kind ++ ": now must return Instant, not an error union or another type");
-            }
         }
 
-        fn requireSleep(comptime Backend: type) void {
-            const message = "Clock.Monotonic backend: sleep must be fn(*Backend, Duration) void";
-            const info = switch (@typeInfo(@TypeOf(Backend.sleep))) {
-                .@"fn" => |info| info,
-                else => @compileError(message),
-            };
-
-            if (info.param_types.len != 2) {
-                @compileError(message);
-            }
-
-            if (info.param_types[0] != *Backend or
-                info.param_types[1] != Duration or
-                info.return_type != void)
-            {
-                @compileError(message);
-            }
+        pub fn now(self: *Self) Instant {
+            return read(Self, self);
         }
 
-        fn now(comptime C: type, self: *C) Instant {
-            const instant = self.backend.now();
-
-            if (comptime debug.checksEnabled()) {
-                std.debug.assert(instant.isAtOrAfter(self.last));
-                self.last = instant;
+        pub fn sleep(self: *Self, delta: Duration) void {
+            if (checks) {
+                std.debug.assert(delta.nanos() >= 0);
             }
-
-            return instant;
+            self.backend.sleep(delta);
         }
     };
-};
+}
+
+fn Receiver(comptime Backend: type) type {
+    return switch (@typeInfo(Backend)) {
+        .pointer => |pointer| pointer.child,
+        else => Backend,
+    };
+}
+
+fn read(comptime C: type, self: *C) Instant {
+    const instant = self.backend.now();
+
+    if (comptime debug.checksEnabled()) {
+        std.debug.assert(instant.isAtOrAfter(self.last));
+        self.last = instant;
+    }
+
+    return instant;
+}
 
 pub const unit = struct {
     const testing = std.testing;
@@ -277,10 +233,10 @@ pub const unit = struct {
                 self.tick += @intCast(delta.nanos());
             }
         };
-        var reader = Clock.Monotonic(Reader).init(.{ .tick = 10 });
-        var sleeper = Clock.Monotonic(Sleeper).init(.{ .tick = 20 });
+        var reader = Clock(Reader).init(.{ .tick = 10 });
+        var sleeper = Clock(Sleeper).init(.{ .tick = 20 });
 
-        _ = Clock.Impl.now(@TypeOf(reader), &reader);
+        _ = reader.now();
         _ = reader.now();
         _ = sleeper.now();
         sleeper.sleep(Duration.fromNanos(5));
@@ -288,5 +244,44 @@ pub const unit = struct {
 
         try testing.expectEqual(Instant.fromNanos(10), reader.last);
         try testing.expectEqual(Instant.fromNanos(25), sleeper.last);
+    }
+
+    test "unit: pointer backends share the caller's backend state" {
+        const Ticker = struct {
+            tick: u64,
+
+            pub fn now(self: *@This()) Instant {
+                return Instant.fromNanos(self.tick);
+            }
+
+            pub fn sleep(self: *@This(), delta: Duration) void {
+                self.tick += @intCast(delta.nanos());
+            }
+        };
+
+        var ticker: Ticker = .{ .tick = 30 };
+        var clock = Clock(*Ticker).init(&ticker);
+
+        clock.sleep(Duration.fromNanos(7));
+        try testing.expectEqual(@as(u64, 37), ticker.tick);
+
+        ticker.tick = 50;
+        try testing.expectEqual(Instant.fromNanos(50), clock.now());
+    }
+
+    test "unit: clock backends must read through a mutable receiver" {
+        const Frozen = struct {
+            pub fn now(_: *const @This()) Instant {
+                return .zero;
+            }
+        };
+        const name = @typeName(Frozen);
+        const instant = @typeName(Instant);
+
+        try testing.expectEqualStrings(
+            name ++ ".now: expected fn (*" ++ name ++ ") " ++ instant ++ ", found fn (*const " ++ name ++ ") " ++
+                instant,
+            comptime ClockBackendContract.check(Frozen).?,
+        );
     }
 };

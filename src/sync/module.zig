@@ -12,6 +12,7 @@ pub const Rendezvous = rendezvous.Rendezvous;
 pub const Signal = signal.Signal;
 
 test {
+    _ = @import("backend/contract.zig").unit;
     _ = signal.unit;
     _ = once.unit;
     _ = latch.unit;

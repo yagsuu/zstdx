@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 
 const debug = @import("core").debug;
 
-const BackendImpl = @import("backend/impl.zig");
+const WaitBackendContract = @import("backend/contract.zig").WaitBackendContract;
 
 const Word = packed struct(u64) {
     pending: u32,
@@ -60,7 +60,7 @@ pub const Token = enum(u64) {
 /// blocking backends must enroll and recheck before parking
 /// initialize before concurrent use; live state queries use acquire ordering
 pub fn Rendezvous(comptime Backend: type) type {
-    comptime BackendImpl.requireBackend(Backend, "Rendezvous(Backend)");
+    WaitBackendContract.require(Backend);
 
     return struct {
         pub const WaitError = Backend.WaitError;

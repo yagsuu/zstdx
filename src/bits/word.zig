@@ -2,19 +2,11 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
 const debug = @import("core").debug;
 
 pub fn Word(comptime T: type) type {
-    comptime {
-        const info = @typeInfo(T);
-        if (info != .int or info.int.signedness != .unsigned) {
-            @compileError("Word requires an unsigned integer type");
-        }
-
-        if (info.int.bits == 0) {
-            @compileError("Word requires a positive-width integer");
-        }
-    }
+    contract.Int(.{ .signedness = .unsigned, .bits = .{ .min = 1 } }).require(T);
 
     return enum(T) {
         zero = 0,

@@ -2,13 +2,14 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 pub const List = struct {
     pub fn Static(comptime T: type, comptime capacity_items: usize) type {
-        comptime {
-            Impl.requireRuntimeValue(T);
-            if (capacity_items == 0) {
-                @compileError("List.Static capacity_items must be non-zero");
-            }
+        contract.RuntimeValue.require(T);
+
+        if (capacity_items == 0) {
+            @compileError("List.Static capacity_items must be non-zero");
         }
 
         return struct {
@@ -104,7 +105,7 @@ pub const List = struct {
     }
 
     pub fn Bounded(comptime T: type) type {
-        comptime Impl.requireRuntimeValue(T);
+        contract.RuntimeValue.require(T);
 
         return struct {
             buffer: []T,
@@ -316,12 +317,6 @@ const Impl = struct {
         }
 
         return &buffer[index];
-    }
-
-    fn requireRuntimeValue(comptime T: type) void {
-        if (@sizeOf(T) == 0) {
-            @compileError("list element type must have nonzero size");
-        }
     }
 };
 

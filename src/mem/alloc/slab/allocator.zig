@@ -2,15 +2,15 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
 const debug = @import("core").debug;
 
 pub const SlabAllocator = struct {
     pub fn Static(comptime T: type, comptime count: usize) type {
-        comptime Impl.requireRuntimeValue(T);
-        comptime {
-            if (count == 0) {
-                @compileError("SlabAllocator.Static count must be non-zero");
-            }
+        contract.RuntimeValue.require(T);
+
+        if (count == 0) {
+            @compileError("SlabAllocator.Static count must be non-zero");
         }
 
         return struct {
@@ -72,7 +72,7 @@ pub const SlabAllocator = struct {
     }
 
     pub fn Bounded(comptime T: type) type {
-        comptime Impl.requireRuntimeValue(T);
+        contract.RuntimeValue.require(T);
 
         return struct {
             items: []Slot,
@@ -229,12 +229,6 @@ const Impl = struct {
         if (debug.checksEnabled()) {
             const bytes: [*]u8 = @ptrCast(item);
             @memset(bytes[0..@sizeOf(T)], pattern);
-        }
-    }
-
-    fn requireRuntimeValue(comptime T: type) void {
-        if (@sizeOf(T) == 0) {
-            @compileError("slab allocator element type must have nonzero size");
         }
     }
 };

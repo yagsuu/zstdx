@@ -1,55 +1,55 @@
 const std = @import("std");
 
-const case = @import("bench/case.zig");
 const module_set = @import("modules.zig");
-const registry = @import("bench/registry.zig");
 
 const Build = std.Build;
-const Case = case.Case;
-const Discovery = case.Discovery;
-const Module = Build.Module;
 const Modules = module_set.Modules;
 const OptimizeMode = std.builtin.OptimizeMode;
 const Step = Build.Step;
 
-pub fn add(b: *Build) void {
+pub fn add(b: *Build, host_debug: *const Modules) void {
     const optimize = b.option(OptimizeMode, "bench-optimize", "Benchmark optimization mode") orelse .fast;
-    const modules = Modules.init(b, b.graph.host, optimize, .private);
-    const discovery: Discovery = .{ .build = b };
+    const modules = if (optimize == .debug) host_debug.* else Modules.init(b, b.graph.host, optimize, .private);
 
-    const cases = discovery.discover();
-    const bench = createModule(b, cases, optimize, modules.stdx);
-
-    const executable = b.addExecutable(.{ .name = "stdx-bench", .root_module = bench });
+    const executable = b.addExecutable(.{ .name = "stdx-bench", .root_module = createEngine(b, optimize, modules) });
     const run = b.addRunArtifact(executable);
     run.addPassthruArgs();
 
     b.step("bench", "Run sequential primitive benchmarks on the host").dependOn(&run.step);
 }
 
-pub fn addTests(b: *Build) *Step {
-    const modules = Modules.init(b, b.graph.host, .debug, .private);
-    const discovery: Discovery = .{ .build = b };
+pub fn addTests(b: *Build, modules: *const Modules) *Step {
+    const engine = createEngine(b, .debug, modules.*);
 
-    const cases = discovery.discover();
-    const test_bench = createModule(b, cases, .debug, modules.stdx);
-
-    const tests = b.addTest(.{ .root_module = test_bench });
-    const test_step = b.step("test-bench", "Test benchmark configuration, accounting, and output");
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test-bench", "Test the benchmark engine and cases");
+    addTestRoot(b, test_step, "test-bench", engine);
+    addTestRoot(b, test_step, "test-bench-cases", engine.import_table.get("cases").?);
 
     return test_step;
 }
 
-fn createModule(b: *Build, cases: []const Case, optimize: OptimizeMode, stdx: *Module) *Module {
-    const bench = b.createModule(.{
+fn createEngine(b: *Build, optimize: OptimizeMode, modules: Modules) *Build.Module {
+    const engine = b.createModule(.{
         .root_source_file = b.path("bench/module.zig"),
         .target = b.graph.host,
         .optimize = optimize,
     });
-    bench.addImport("stdx", stdx);
-    bench.addImport("bench", bench);
-    bench.addImport("bench_registry", registry.create(b, cases, optimize, stdx, bench));
 
-    return bench;
+    const cases = b.createModule(.{
+        .root_source_file = b.path("bench/cases.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+    });
+
+    engine.addImport("stdx", modules.stdx);
+    engine.addImport("cases", cases);
+    cases.addImport("bench", engine);
+    cases.addImport("stdx", modules.stdx);
+
+    return engine;
+}
+
+fn addTestRoot(b: *Build, test_step: *Step, name: []const u8, module: *Build.Module) void {
+    const tests = b.addTest(.{ .name = name, .root_module = module });
+    test_step.dependOn(&b.addRunArtifact(tests).step);
 }

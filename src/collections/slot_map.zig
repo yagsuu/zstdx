@@ -2,6 +2,8 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 const Allocator = std.mem.Allocator;
 
 pub fn SlotMap(comptime T: type) type {
@@ -29,9 +31,7 @@ pub fn SlotMap(comptime T: type) type {
             },
 
             comptime {
-                if (@sizeOf(T) == 0) {
-                    @compileError("SlotMap element type must have nonzero size");
-                }
+                contract.RuntimeValue.require(T);
             }
         };
 

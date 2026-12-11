@@ -13,10 +13,10 @@ a new counter to change the rate or width. Use `RateCounter.reset()` to
 reanchor the base. Callers MUST NOT write `wraps`.
 The counter occupies 32 bytes.
 
-Clock arguments follow the [monotonic clock contract](monotonic.md).
-Invalid `now` signatures fail at compile time. The caller MUST use one clock
-domain and epoch for the base and all reads. Readings must be non-decreasing
-and at or after the base. Elapsed nanoseconds must fit `i64`.
+A clock argument is a [monotonic clock](monotonic.md) backend or a
+`Clock(Backend)` wrapper. The caller MUST use one clock domain and epoch for the
+base and all reads. Readings must be non-decreasing and at or after the base.
+Elapsed nanoseconds must fit `i64`.
 
 ## Projection
 

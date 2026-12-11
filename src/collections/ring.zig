@@ -2,14 +2,15 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 /// `Static` owns inline storage; `Bounded` borrows caller storage. Neither allocates nor waits.
 pub const Ring = struct {
     pub fn Static(comptime T: type, comptime capacity_items: usize) type {
-        comptime {
-            Impl.requireRuntimeValue(T);
-            if (capacity_items == 0) {
-                @compileError("Ring.Static capacity_items must be non-zero");
-            }
+        contract.RuntimeValue.require(T);
+
+        if (capacity_items == 0) {
+            @compileError("Ring.Static capacity_items must be non-zero");
         }
 
         return struct {
@@ -93,7 +94,7 @@ pub const Ring = struct {
     }
 
     pub fn Bounded(comptime T: type) type {
-        comptime Impl.requireRuntimeValue(T);
+        contract.RuntimeValue.require(T);
         return struct {
             buffer: []T,
             head: usize = 0,
@@ -250,12 +251,6 @@ const Impl = struct {
         std.debug.assert(count <= capacity_items);
         if (capacity_items > 0) {
             std.debug.assert(head < capacity_items);
-        }
-    }
-
-    fn requireRuntimeValue(comptime T: type) void {
-        if (@sizeOf(T) == 0) {
-            @compileError("ring element type must have nonzero size");
         }
     }
 

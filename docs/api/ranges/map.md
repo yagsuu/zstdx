@@ -82,15 +82,14 @@ and capacity unchanged.
 
 ## Explicit coalescing
 
-`Map.coalesceAdjacent(context, eql)` merges touching entries when
-`eql(context, &left.value, &right.value)` returns true. It compares in ascending
-order, retaining the left value and discarding the right without cleanup.
+`Map.coalesceAdjacent(context)` merges touching entries when
+`context.eql(&left.value, &right.value)` returns true. The context follows the
+[context rules](../contexts.md). Coalescing compares in ascending order,
+retaining the left value and discarding the right without cleanup.
 The retained value is used for subsequent comparisons. No other operation
 compares values.
 
-The callback receives read-only value pointers. It must not mutate or
-re-enter mutation of the same map, invalidate its storage, or retain these
-pointers for later use. Coalescing does not allocate or return an error.
+Coalescing does not allocate or return an error.
 
 ## Queries
 

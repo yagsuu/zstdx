@@ -2,23 +2,50 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
 const buddy = @import("algo").alloc.buddy;
+
+const Member = contract.Member;
+
+const PageBlockContract = contract.Contract("page block", .{ .fields = .{
+    .start = usize,
+    .order = u8,
+} });
+
+const PageRangeContract = contract.Contract("page range", .{ .fields = .{
+    .start = usize,
+    .end = usize,
+} });
+
+const PageBackendContract = contract.Contract("page backend", .{ .declarations = .{
+    .Error = contract.ErrorSet(.{ .subset_of = Impl.Error }),
+    .Block = PageBlockContract,
+    .Range = PageRangeContract,
+    .capacity = fn (*const contract.Self) usize,
+    .orderCount = fn (*const contract.Self) u8,
+    .maxOrder = fn (*const contract.Self) u8,
+    .allocated = fn (*const contract.Self) usize,
+    .remaining = fn (*const contract.Self) usize,
+    .hasFreeBlock = fn (*const contract.Self, Member("Block")) bool,
+    .alloc = fn (*contract.Self, u8) anyerror!Member("Block"),
+    .free = fn (*contract.Self, Member("Block")) anyerror!void,
+    .reserve = fn (*contract.Self, Member("Range")) anyerror!void,
+    .isValid = fn (*const contract.Self) bool,
+} });
 
 pub const PageAllocator = struct {
     pub fn Static(comptime Backend: type, comptime Page: type, comptime origin: Page.Base) type {
-        comptime {
-            Impl.requireBackend(Backend);
+        PageBackendContract.require(Backend);
 
-            const backend = Backend.init();
-            const count = std.math.cast(Page.Int, backend.capacity()) orelse {
+        const backend = Backend.init();
+        const count = std.math.cast(Page.Int, backend.capacity()) orelse {
+            @compileError("PageAllocator.Static extent overflows page address space");
+        };
+
+        if (count != 0) {
+            _ = origin.add(Page.Count.from(count - 1)) catch {
                 @compileError("PageAllocator.Static extent overflows page address space");
             };
-
-            if (count != 0) {
-                _ = origin.add(Page.Count.from(count - 1)) catch {
-                    @compileError("PageAllocator.Static extent overflows page address space");
-                };
-            }
         }
 
         return struct {
@@ -80,9 +107,7 @@ pub const PageAllocator = struct {
     }
 
     pub fn Bounded(comptime Backend: type, comptime Page: type) type {
-        comptime {
-            Impl.requireBackend(Backend);
-        }
+        PageBackendContract.require(Backend);
 
         return struct {
             backend: Backend,
@@ -291,47 +316,6 @@ const Impl = struct {
         }
 
         return .{ .start = start, .order = order };
-    }
-
-    fn requireBackend(comptime Backend: type) void {
-        inline for (.{
-            "Block",     "Range",     "Error", "capacity", "orderCount", "maxOrder",
-            "allocated", "remaining", "alloc", "free",     "reserve",    "hasFreeBlock",
-            "isValid",
-        }) |name| {
-            if (!@hasDecl(Backend, name)) {
-                @compileError("PageAllocator backend missing decl: " ++ name);
-            }
-        }
-
-        inline for (.{ "start", "order" }) |name| {
-            if (!@hasField(Backend.Block, name)) {
-                @compileError("PageAllocator backend Block missing field: " ++ name);
-            }
-        }
-
-        inline for (.{ "start", "end" }) |name| {
-            if (!@hasField(Backend.Range, name)) {
-                @compileError("PageAllocator backend Range missing field: " ++ name);
-            }
-        }
-
-        const errors = @typeInfo(Backend.Error).error_set.error_names orelse {
-            @compileError("PageAllocator backend Error must be a named error set");
-        };
-
-        for (errors) |err| {
-            var found = false;
-            for (@typeInfo(Error).error_set.error_names.?) |expected| {
-                if (std.mem.eql(u8, err, expected)) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                @compileError("PageAllocator backend Error contains variant not in PageAllocator.Error: " ++ err);
-            }
-        }
     }
 };
 
@@ -644,5 +628,19 @@ pub const unit = struct {
             try testing.expectEqual(remaining, pages.remaining());
             try testing.expect(pages.isValid());
         }
+    }
+
+    test "page backends may only report PageAllocator errors" {
+        const Foreign = struct {
+            pub const Error = error{ OutOfMemory, Busy };
+            pub const Block = Backend.Block;
+            pub const Range = Backend.Range;
+        };
+
+        try testing.expectEqualStrings(
+            @typeName(Foreign) ++ ".Error: " ++ @typeName(Foreign.Error) ++ ": error.Busy is not in " ++
+                @typeName(Impl.Error),
+            comptime PageBackendContract.check(Foreign).?,
+        );
     }
 };

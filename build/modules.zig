@@ -23,11 +23,13 @@ pub const Modules = struct {
     layout: *std.Build.Module,
     map: *std.Build.Module,
     mem: *std.Build.Module,
+    meta: *std.Build.Module,
     metrics: *std.Build.Module,
     ranges: *std.Build.Module,
     sync: *std.Build.Module,
     tags: *std.Build.Module,
     time: *std.Build.Module,
+    tree: *std.Build.Module,
 
     pub const Visibility = enum {
         public,
@@ -70,11 +72,13 @@ pub const Modules = struct {
             .layout = addCategory(b, "layout", target, optimize, visibility),
             .map = addCategory(b, "map", target, optimize, visibility),
             .mem = addCategory(b, "mem", target, optimize, visibility),
+            .meta = addCategory(b, "meta", target, optimize, visibility),
             .metrics = addCategory(b, "metrics", target, optimize, visibility),
             .ranges = addCategory(b, "ranges", target, optimize, visibility),
             .sync = addCategory(b, "sync", target, optimize, visibility),
             .tags = addCategory(b, "tags", target, optimize, visibility),
             .time = addCategory(b, "time", target, optimize, visibility),
+            .tree = addCategory(b, "tree", target, optimize, visibility),
         };
 
         addImports(modules.stdx, &.{
@@ -97,15 +101,18 @@ pub const Modules = struct {
             .{ "layout", modules.layout },
             .{ "map", modules.map },
             .{ "mem", modules.mem },
+            .{ "meta", modules.meta },
             .{ "metrics", modules.metrics },
             .{ "ranges", modules.ranges },
             .{ "sync", modules.sync },
             .{ "tags", modules.tags },
             .{ "time", modules.time },
+            .{ "tree", modules.tree },
         });
 
         addImports(modules.addr, &.{
             .{ "layout", modules.layout },
+            .{ "meta", modules.meta },
             .{ "ranges", modules.ranges },
         });
 
@@ -126,10 +133,16 @@ pub const Modules = struct {
 
         addImports(modules.bits, &.{
             .{ "core", modules.core },
+            .{ "meta", modules.meta },
+        });
+
+        addImports(modules.collections, &.{
+            .{ "meta", modules.meta },
         });
 
         addImports(modules.concurrent, &.{
             .{ "layout", modules.layout },
+            .{ "meta", modules.meta },
         });
 
         addImports(modules.cpu, &.{
@@ -147,6 +160,7 @@ pub const Modules = struct {
             .{ "addr", modules.addr },
             .{ "core", modules.core },
             .{ "layout", modules.layout },
+            .{ "meta", modules.meta },
             .{ "ranges", modules.ranges },
         });
 
@@ -156,12 +170,21 @@ pub const Modules = struct {
 
         addImports(modules.intrusive, &.{
             .{ "core", modules.core },
+            .{ "meta", modules.meta },
         });
 
         addImports(modules.io, &.{
             .{ "addr", modules.addr },
             .{ "layout", modules.layout },
             .{ "time", modules.time },
+        });
+
+        addImports(modules.layout, &.{
+            .{ "meta", modules.meta },
+        });
+
+        addImports(modules.map, &.{
+            .{ "meta", modules.meta },
         });
 
         addImports(modules.mem, &.{
@@ -171,26 +194,40 @@ pub const Modules = struct {
             .{ "core", modules.core },
             .{ "cpu", modules.cpu },
             .{ "layout", modules.layout },
+            .{ "meta", modules.meta },
             .{ "ranges", modules.ranges },
             .{ "sync", modules.sync },
         });
 
+        addImports(modules.metrics, &.{
+            .{ "meta", modules.meta },
+        });
+
         addImports(modules.ranges, &.{
             .{ "core", modules.core },
+            .{ "meta", modules.meta },
         });
 
         addImports(modules.sync, &.{
             .{ "core", modules.core },
             .{ "layout", modules.layout },
+            .{ "meta", modules.meta },
         });
 
         addImports(modules.tags, &.{
             .{ "bits", modules.bits },
+            .{ "meta", modules.meta },
         });
 
         addImports(modules.time, &.{
             .{ "core", modules.core },
             .{ "layout", modules.layout },
+            .{ "meta", modules.meta },
+        });
+
+        addImports(modules.tree, &.{
+            .{ "layout", modules.layout },
+            .{ "meta", modules.meta },
         });
 
         return modules;

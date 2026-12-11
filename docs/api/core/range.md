@@ -7,7 +7,7 @@ Intervals with public `start: T` and `end: T` bounds: `Range(T)` is half-open
 
 | Contract | `Range(T)` | `InclusiveRange(T)` |
 | --- | --- | --- |
-| Endpoint domain | Unsigned integer, including `u0`, or a typed-address enum with unsigned `T.Int`, `T.from()` and `T.raw()` | Non-zero-width unsigned integer |
+| Endpoint domain | Unsigned integer, including `u0`, or a typed-address enum with unsigned `T.Int`, `T.from(T.Int) T`, and `T.raw(T) T.Int` | Non-zero-width unsigned integer |
 | Arithmetic domain | `Range.Int`: `T` for integers, `T.Int` for addresses. Lengths, offsets, and shift amounts use this type | `T` |
 | Valid bounds | `start <= end`, compared through raw values for addresses | `start <= end` |
 | Equal bounds | Empty | Singleton |

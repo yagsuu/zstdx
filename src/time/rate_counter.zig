@@ -7,7 +7,6 @@ const debug = @import("core").debug;
 const monotonic = @import("monotonic.zig");
 
 const Instant = monotonic.Instant;
-const ClockImpl = monotonic.Clock.Impl;
 
 const nanos_per_second: u128 = 1_000_000_000;
 
@@ -54,19 +53,16 @@ pub const RateCounter = struct {
 
     /// reanchors at clock.now(); the next sample reports no wrap
     pub fn reset(self: *Self, clock: anytype) void {
-        comptime ClockImpl.requireClock(@TypeOf(clock), "RateCounter");
         self.base = clock.now();
         self.wraps = 0;
     }
 
     pub fn peek(self: *const Self, clock: anytype) u64 {
-        comptime ClockImpl.requireClock(@TypeOf(clock), "RateCounter");
         return Impl.project(self, clock.now()).value;
     }
 
     /// below 64 bits, reports a wrap boundary crossed since init, reset, or the previous sample
     pub fn sample(self: *Self, clock: anytype) Sample {
-        comptime ClockImpl.requireClock(@TypeOf(clock), "RateCounter");
         const p = Impl.project(self, clock.now());
         const wrapped = p.wraps > self.wraps;
         self.wraps = p.wraps;

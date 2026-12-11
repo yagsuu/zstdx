@@ -2,13 +2,19 @@
 
 const std = @import("std");
 
-const core = @import("core");
+const contract = @import("meta").contract;
 
 const RangeType = @import("range.zig").Range;
 const Allocator = std.mem.Allocator;
 
+fn EqualityContextContract(comptime V: type) type {
+    return contract.Contract("equality context", .{ .declarations = .{
+        .eql = fn (contract.Self, *const V, *const V) bool,
+    } });
+}
+
 pub fn RangeMap(comptime T: type, comptime V: type) type {
-    comptime Impl.requireRuntimeValue(V);
+    contract.RuntimeValue.require(V);
 
     return struct {
         pub const Range = RangeType(T);
@@ -92,8 +98,8 @@ pub fn RangeMap(comptime T: type, comptime V: type) type {
                     Impl.removeAssumeCapacity(Range, Entry, self.buffer[0..], &self.count, range);
                 }
 
-                pub fn coalesceAdjacent(self: *Self, context: anytype, comptime eql: core.Eql(@TypeOf(context), V)) void {
-                    Impl.coalesceEntry(Entry, V, self.buffer[0..], &self.count, context, eql);
+                pub fn coalesceAdjacent(self: *Self, context: anytype) void {
+                    Impl.coalesceEntry(Entry, V, self.buffer[0..], &self.count, context);
                 }
 
                 pub fn contains(self: *const Self, value: T) bool {
@@ -195,8 +201,8 @@ pub fn RangeMap(comptime T: type, comptime V: type) type {
                 Impl.removeAssumeCapacity(Range, Entry, self.buffer, &self.count, range);
             }
 
-            pub fn coalesceAdjacent(self: *Self, context: anytype, comptime eql: core.Eql(@TypeOf(context), V)) void {
-                Impl.coalesceEntry(Entry, V, self.buffer, &self.count, context, eql);
+            pub fn coalesceAdjacent(self: *Self, context: anytype) void {
+                Impl.coalesceEntry(Entry, V, self.buffer, &self.count, context);
             }
 
             pub fn contains(self: *const Self, value: T) bool {
@@ -330,8 +336,8 @@ pub fn RangeMap(comptime T: type, comptime V: type) type {
                 Impl.removeAssumeCapacity(Range, Entry, self.buffer, &self.count, range);
             }
 
-            pub fn coalesceAdjacent(self: *Self, context: anytype, comptime eql: core.Eql(@TypeOf(context), V)) void {
-                Impl.coalesceEntry(Entry, V, self.buffer, &self.count, context, eql);
+            pub fn coalesceAdjacent(self: *Self, context: anytype) void {
+                Impl.coalesceEntry(Entry, V, self.buffer, &self.count, context);
             }
 
             pub fn contains(self: *const Self, value: T) bool {
@@ -437,8 +443,8 @@ pub fn RangeMap(comptime T: type, comptime V: type) type {
                 try self.map.remove(self.allocator, range);
             }
 
-            pub fn coalesceAdjacent(self: *Self, context: anytype, comptime eql: core.Eql(@TypeOf(context), V)) void {
-                self.map.coalesceAdjacent(context, eql);
+            pub fn coalesceAdjacent(self: *Self, context: anytype) void {
+                self.map.coalesceAdjacent(context);
             }
 
             pub fn contains(self: *const Self, value: T) bool {
@@ -630,20 +636,15 @@ const Impl = struct {
         return capacity;
     }
 
-    fn coalesceEntry(
-        comptime Entry: type,
-        comptime V: type,
-        buffer: []Entry,
-        count: *usize,
-        context: anytype,
-        comptime eql: core.Eql(@TypeOf(context), V),
-    ) void {
+    fn coalesceEntry(comptime Entry: type, comptime V: type, buffer: []Entry, count: *usize, context: anytype) void {
+        comptime EqualityContextContract(V).require(@TypeOf(context));
+
         var index: usize = 0;
         while (index + 1 < count.*) {
             const left = &buffer[index];
             const right = &buffer[index + 1];
 
-            if (left.range.end != right.range.start or !eql(context, &left.value, &right.value)) {
+            if (left.range.end != right.range.start or !context.eql(&left.value, &right.value)) {
                 index += 1;
                 continue;
             }
@@ -768,12 +769,6 @@ const Impl = struct {
 
         return .split;
     }
-
-    fn requireRuntimeValue(comptime V: type) void {
-        if (@sizeOf(V) == 0) {
-            @compileError("range map value type must have nonzero size");
-        }
-    }
 };
 
 pub const unit = struct {
@@ -781,12 +776,32 @@ pub const unit = struct {
 
     const Kind = enum { a, b, c };
 
-    fn eqlKind(_: void, lhs: *const Kind, rhs: *const Kind) bool {
-        return lhs.* == rhs.*;
-    }
+    const KindEquality = struct {
+        pub fn eql(_: KindEquality, lhs: *const Kind, rhs: *const Kind) bool {
+            return lhs.* == rhs.*;
+        }
+    };
 
-    fn neverEql(_: void, _: *const Kind, _: *const Kind) bool {
-        return false;
+    const NeverEqual = struct {
+        pub fn eql(_: NeverEqual, _: *const Kind, _: *const Kind) bool {
+            return false;
+        }
+    };
+
+    test "unit: equality contexts take read-only value pointers" {
+        const ByValue = struct {
+            pub fn eql(_: @This(), lhs: Kind, rhs: Kind) bool {
+                return lhs == rhs;
+            }
+        };
+        const name = @typeName(ByValue);
+        const kind = @typeName(Kind);
+
+        try testing.expectEqualStrings(
+            name ++ ".eql: expected fn (" ++ name ++ ", *const " ++ kind ++ ", *const " ++ kind ++
+                ") bool, found fn (" ++ name ++ ", " ++ kind ++ ", " ++ kind ++ ") bool",
+            comptime EqualityContextContract(Kind).check(ByValue).?,
+        );
     }
 
     test "unit: RangeMap construction and capacity" {
@@ -1143,11 +1158,11 @@ pub const unit = struct {
 
         try testing.expectEqual(@as(usize, 4), map.len());
 
-        Impl.coalesceEntry(Family.Entry, Kind, &map.buffer, &map.count, {}, neverEql);
+        map.coalesceAdjacent(NeverEqual{});
 
         try testing.expectEqual(@as(usize, 4), map.len());
 
-        Impl.coalesceEntry(Family.Entry, Kind, &map.buffer, &map.count, {}, eqlKind);
+        map.coalesceAdjacent(KindEquality{});
 
         try testing.expectEqualSlices(Family.Entry, &.{
             .{ .range = Range.of(0, 20), .value = .a },
@@ -1166,7 +1181,7 @@ pub const unit = struct {
         try map.insert(Range.of(10, 20), .a);
         try map.insert(Range.of(20, 30), .a);
 
-        Impl.coalesceEntry(Family.Entry, Kind, &map.buffer, &map.count, {}, eqlKind);
+        map.coalesceAdjacent(KindEquality{});
 
         try testing.expectEqualSlices(Family.Entry, &.{
             .{ .range = Range.of(0, 30), .value = .a },
@@ -1235,7 +1250,7 @@ pub const unit = struct {
             }
 
             if (random.boolean()) {
-                Impl.coalesceEntry(Family.Entry, Kind, &map.buffer, &map.count, {}, eqlKind);
+                map.coalesceAdjacent(KindEquality{});
             }
 
             for (model, 0..) |slot, index| {

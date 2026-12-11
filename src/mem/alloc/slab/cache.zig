@@ -2,6 +2,7 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
 const debug = @import("core").debug;
 
 const PerCpu = @import("cpu").per_cpu.PerCpu;
@@ -9,13 +10,25 @@ const RawSpinLock = @import("sync").raw_spin_lock.RawSpinLock;
 const SlabAllocator = @import("allocator.zig").SlabAllocator;
 
 const alignUp = @import("layout").alignment.alignUp;
+const cache_line = @import("layout").cache.line;
+
+const RegionSourceContract = contract.Contract("region source", .{ .declarations = .{
+    .region_bytes = usize,
+    .region_align = usize,
+    .Error = contract.ErrorSet(.{}),
+} });
+
+fn RegionSourceAccessContract(comptime bytes: usize, comptime alignment: usize) type {
+    const Region = *align(alignment) [bytes]u8;
+
+    return contract.Contract("region source", .{ .declarations = .{
+        .acquire = fn (*contract.Self) anyerror!Region,
+        .release = fn (*contract.Self, Region) void,
+    } });
+}
 
 pub fn SlabCache(comptime T: type, comptime RegionSource: type) type {
-    comptime {
-        if (@sizeOf(T) == 0) {
-            @compileError("slab cache element type must have nonzero size");
-        }
-    }
+    contract.RuntimeValue.require(T);
 
     const Layout = RegionLayout(T, RegionSource);
     const Header = Layout.Header;
@@ -364,13 +377,15 @@ fn PerCpuCache(
 fn RegionLayout(comptime T: type, comptime RegionSource: type) type {
     const Pool = SlabAllocator.Bounded(T);
 
+    RegionSourceContract.require(RegionSource);
+
     const region_bytes: usize = RegionSource.region_bytes;
     const region_align: usize = RegionSource.region_align;
 
     return struct {
         comptime {
-            requireSource();
             requireAlignment();
+            RegionSourceAccessContract(region_bytes, region_align).require(RegionSource);
         }
 
         const Slot = Pool.Slot;
@@ -469,30 +484,8 @@ fn RegionLayout(comptime T: type, comptime RegionSource: type) type {
         };
 
         const slack = region_bytes - offset - capacity * @sizeOf(Slot);
-        const color_stride = @max(std.atomic.cache_line, @alignOf(Slot));
+        const color_stride = @max(cache_line.size, @alignOf(Slot));
         const color_count = 1 + slack / color_stride;
-
-        fn requireSource() void {
-            if (!@hasDecl(RegionSource, "region_bytes")) {
-                @compileError("SlabCache requires RegionSource with pub const region_bytes: usize");
-            }
-
-            if (!@hasDecl(RegionSource, "region_align")) {
-                @compileError("SlabCache requires RegionSource with pub const region_align: usize");
-            }
-
-            if (!@hasDecl(RegionSource, "Error")) {
-                @compileError("SlabCache requires RegionSource with pub const Error: type");
-            }
-
-            if (!@hasDecl(RegionSource, "acquire")) {
-                @compileError("SlabCache requires RegionSource with pub fn acquire");
-            }
-
-            if (!@hasDecl(RegionSource, "release")) {
-                @compileError("SlabCache requires RegionSource with pub fn release");
-            }
-        }
 
         fn requireAlignment() void {
             if (region_bytes == 0) {
@@ -570,7 +563,7 @@ pub const unit = struct {
         bytes: [region_bytes]u8 align(region_align) = undefined,
         used: bool = false,
 
-        pub const region_bytes = 16 * std.atomic.cache_line;
+        pub const region_bytes = @as(usize, 16) * cache_line.isolation_size;
         pub const region_align = region_bytes;
 
         pub const Error = error{OutOfMemory};
@@ -750,7 +743,7 @@ pub const unit = struct {
     }
 
     test "failed refill preserves color region count and live objects" {
-        const Cache = SlabCache([4 * std.atomic.cache_line]u8, Regions);
+        const Cache = SlabCache([4 * cache_line.isolation_size]u8, Regions);
         var source: Regions = .{};
         var cache = Cache.init(&source);
 
@@ -807,7 +800,7 @@ pub const unit = struct {
     }
 
     test "per cpu batches fall back and full magazines flush before quiescent drain" {
-        const Cache = SlabCache([4 * std.atomic.cache_line]u8, Regions);
+        const Cache = SlabCache([4 * cache_line.isolation_size]u8, Regions);
         const LocalCache = Cache.PerCpu(2, Cache.slots_per_region);
         var source: Regions = .{};
         var cache = LocalCache.init(&source);
@@ -859,7 +852,7 @@ pub const unit = struct {
     }
 
     test "every color preserves maximum capacity alignment bounds and header recovery" {
-        const Payload = [4 * std.atomic.cache_line]u8;
+        const Payload = [4 * cache_line.isolation_size]u8;
         const Layout = RegionLayout(Payload, Source);
 
         var source: Source = .{};
@@ -896,8 +889,8 @@ pub const unit = struct {
     }
 
     test "unit: slab source preserves capacity and payload across colors and recovery" {
-        const Payload = [4 * std.atomic.cache_line]u8;
-        const bytes = 16 * std.atomic.cache_line;
+        const Payload = [4 * cache_line.isolation_size]u8;
+        const bytes = @as(usize, 16) * cache_line.isolation_size;
         const BackingSource = RegionPool(bytes, 2 * bytes, 1);
         const Cache = SlabCache(Payload, BackingSource);
         var source: BackingSource = .{};
@@ -1004,5 +997,28 @@ pub const unit = struct {
         try testing.expectEqual(@as(usize, 0), cache.regionCount());
         try testing.expectEqual(@as(usize, 0), source.liveRegions());
         try testing.expect(cache.isValid());
+    }
+
+    test "region sources must hand out regions of the declared size" {
+        const Short = struct {
+            pub const region_bytes = 4096;
+            pub const region_align = 4096;
+            pub const Error = error{OutOfMemory};
+
+            pub fn acquire(_: *@This()) Error!*align(4096) [2048]u8 {
+                return error.OutOfMemory;
+            }
+
+            pub fn release(_: *@This(), _: *align(4096) [2048]u8) void {}
+        };
+
+        const Access = RegionSourceAccessContract(Short.region_bytes, Short.region_align);
+        const name = @typeName(Short);
+
+        try testing.expectEqualStrings(
+            name ++ ".acquire: expected fn (*" ++ name ++ ") anyerror!*align(4096) [4096]u8, found " ++
+                @typeName(@TypeOf(Short.acquire)),
+            comptime Access.check(Short).?,
+        );
     }
 };

@@ -97,5 +97,5 @@ The latch layer performs no heap allocation.
 
 - [Countdown, observation, and wait operations](../../../src/sync/latch.zig)
 - [Public integration](../../../src/sync/module.zig)
-- [Backend declaration validation](../../../src/sync/backend/impl.zig)
+- [Backend declaration validation](../../../src/sync/backend/contract.zig)
 - [Shared backend contract and spin behavior](spin.md)

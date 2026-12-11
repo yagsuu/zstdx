@@ -2,6 +2,8 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 const alignUp = @import("layout").alignment.alignUp;
 
 pub const Arena = struct {
@@ -203,9 +205,7 @@ const Impl = struct {
     }
 
     fn alloc(comptime T: type, items: []u8, index: *usize) Error.Allocation!*T {
-        if (@sizeOf(T) == 0) {
-            @compileError("cannot allocate zero-sized type");
-        }
+        comptime contract.RuntimeValue.require(T);
 
         const bytes = allocBytes(items, index, @sizeOf(T), @alignOf(T)) catch |err| switch (err) {
             error.InvalidAlignment => unreachable,
@@ -217,9 +217,7 @@ const Impl = struct {
     }
 
     fn allocSlice(comptime T: type, items: []u8, index: *usize, len: usize) Error.Allocation![]T {
-        if (@sizeOf(T) == 0) {
-            @compileError("cannot allocate zero-sized type");
-        }
+        comptime contract.RuntimeValue.require(T);
 
         const byte_count = std.math.mul(usize, @sizeOf(T), len) catch return error.Overflow;
         if (len == 0) {

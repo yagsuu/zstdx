@@ -2,8 +2,15 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
 pub fn EndianInt(comptime T: type, comptime endian: std.builtin.Endian) type {
-    comptime requireEndianInt(T);
+    comptime contract.Int(.{
+        .signedness = .unsigned,
+        .bits = .{ .min = 8, .max = 128 },
+        .byte_multiple = true,
+        .target_sized = false,
+    }).require(T);
 
     return extern struct {
         bytes: [size]u8,
@@ -34,22 +41,6 @@ pub fn Le(comptime T: type) type {
 
 pub fn Be(comptime T: type) type {
     return EndianInt(T, .big);
-}
-
-fn requireEndianInt(comptime T: type) void {
-    if (T == usize or T == isize) {
-        @compileError("EndianInt rejects target-sized integer types");
-    }
-
-    const info = @typeInfo(T);
-    if (info != .int or info.int.signedness != .unsigned) {
-        @compileError("EndianInt requires an unsigned integer type");
-    }
-
-    const width = @bitSizeOf(T);
-    if (width < 8 or width > 128 or width % 8 != 0) {
-        @compileError("EndianInt requires a byte-aligned unsigned integer from 8 to 128 bits");
-    }
 }
 
 pub const unit = struct {

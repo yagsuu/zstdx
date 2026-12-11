@@ -13,13 +13,30 @@ retains ownership of the addressed memory and any borrowed backend storage.
 | `PageAllocator.Static(Backend, Page, origin)` | `PageAllocator.Static(Backend, Page, origin).init()` or `.{}` initializes `Backend.init()` | Compile-time `Page.Base` |
 | `PageAllocator.Bounded(Backend, Page)` | `PageAllocator.Bounded(Backend, Page).init(backend, origin)` retains the supplied backend state | Runtime `Page.Base` |
 
-Backend units are pages. The backend supplies the operations and declarations
-required by [`PageAllocator`](../../../../src/mem/alloc/page.zig), with
-`Block.start` and `Block.order`, and half-open `Range.start` and `Range.end`.
-Its named `Error` set must be a subset of `OutOfMemory`, `OutOfBounds`,
-`InvalidRequest`, `InvalidOrder`, `AlreadyAllocated`, `NotAllocated`, and
-`Overflow`. Missing declarations, fields, or incompatible error sets cause
-compile errors. Both [buddy allocator variants](buddy.md) satisfy this contract.
+Backend units are pages. The backend supplies these declarations:
+
+```zig
+pub const Error: type; // error set
+pub const Block: type; // fields: start: usize, order: u8
+pub const Range: type; // fields: start: usize, end: usize (half-open)
+
+pub fn capacity(self: *const Self) usize;
+pub fn orderCount(self: *const Self) u8;
+pub fn maxOrder(self: *const Self) u8;
+pub fn allocated(self: *const Self) usize;
+pub fn remaining(self: *const Self) usize;
+pub fn hasFreeBlock(self: *const Self, block: Block) bool;
+pub fn alloc(self: *Self, order: u8) Error!Block;
+pub fn free(self: *Self, block: Block) Error!void;
+pub fn reserve(self: *Self, range: Range) Error!void;
+pub fn isValid(self: *const Self) bool;
+```
+
+`Static` also calls `Backend.init()`. The named `Error` set must be a subset of
+`OutOfMemory`, `OutOfBounds`, `InvalidRequest`, `InvalidOrder`,
+`AlreadyAllocated`, `NotAllocated`, and `Overflow`. A missing declaration or
+field, a different signature or field type, or an incompatible error set causes
+a compile error. Both [buddy allocator variants](buddy.md) satisfy this contract.
 Custom backends must preserve the same unit, block, and reservation semantics.
 
 Construction requires the backend capacity to fit in `Page.Int` and the last

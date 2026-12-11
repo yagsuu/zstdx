@@ -4,14 +4,15 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const cache = @import("layout").cache;
+const contract = @import("meta").contract;
 
 const AtomicUsize = std.atomic.Value(usize);
 const CachePad = cache.CachePad;
 
 pub const Ring = struct {
     pub fn Static(comptime T: type, comptime count: usize) type {
-        comptime Impl.requireItem(T);
-        comptime Impl.requireCapacity(count);
+        contract.RuntimeValue.require(T);
+        Impl.requireCapacity(count);
 
         return struct {
             slots: [bound]Slot = undefined,
@@ -55,7 +56,7 @@ pub const Ring = struct {
     }
 
     pub fn Bounded(comptime T: type) type {
-        comptime Impl.requireItem(T);
+        contract.RuntimeValue.require(T);
 
         return struct {
             slots: []Slot,
@@ -107,12 +108,6 @@ const Impl = struct {
             sequence: AtomicUsize = AtomicUsize.init(0),
             item: T = undefined,
         };
-    }
-
-    fn requireItem(comptime T: type) void {
-        if (@sizeOf(T) == 0) {
-            @compileError("MPSC ring element type must have nonzero size");
-        }
     }
 
     fn requireCapacity(comptime count: usize) void {

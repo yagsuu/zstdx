@@ -6,7 +6,6 @@ const monotonic = @import("monotonic.zig");
 
 const Duration = monotonic.Duration;
 const Instant = monotonic.Instant;
-const ClockImpl = monotonic.Clock.Impl;
 
 pub const Deadline = enum(u64) {
     never = std.math.maxInt(Int),
@@ -23,7 +22,6 @@ pub const Deadline = enum(u64) {
     }
 
     pub fn after(clock: anytype, delta: Duration) OverflowError!Self {
-        comptime ClockImpl.requireClock(@TypeOf(clock), "Deadline");
         const target = try clock.now().add(delta);
         return @fromBackingInt(target.nanos());
     }
@@ -37,13 +35,10 @@ pub const Deadline = enum(u64) {
     }
 
     pub fn isExpired(self: Self, clock: anytype) bool {
-        comptime ClockImpl.requireClock(@TypeOf(clock), "Deadline");
         return clock.now().isAtOrAfter(self.instant());
     }
 
     pub fn remaining(self: Self, clock: anytype) Duration {
-        comptime ClockImpl.requireClock(@TypeOf(clock), "Deadline");
-
         if (self.isNever()) {
             return Duration.fromNanos(std.math.maxInt(i64));
         }

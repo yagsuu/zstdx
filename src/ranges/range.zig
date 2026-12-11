@@ -2,6 +2,16 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
+
+const RangeIntContract = contract.Int(.{ .signedness = .unsigned });
+
+const RangeAddressContract = contract.Contract("range address", .{ .declarations = .{
+    .Int = RangeIntContract,
+    .from = fn (contract.Member("Int")) contract.Self,
+    .raw = fn (contract.Self) contract.Member("Int"),
+} });
+
 pub fn Range(comptime T: type) type {
     const Value = RangeEndpoint(T);
 
@@ -156,7 +166,8 @@ pub fn Range(comptime T: type) type {
 }
 
 pub fn InclusiveRange(comptime T: type) type {
-    comptime requireNonZeroUnsignedInt(T);
+    contract.Int(.{ .signedness = .unsigned, .bits = .{ .min = 1 } }).require(T);
+
     return struct {
         start: T,
         end: T,
@@ -309,14 +320,16 @@ pub fn InclusiveRange(comptime T: type) type {
 
 fn RangeEndpoint(comptime T: type) type {
     const Backing = switch (@typeInfo(T)) {
-        .int => T,
-        .@"enum" => if (@hasDecl(T, "Int") and @hasDecl(T, "from") and @hasDecl(T, "raw"))
-            T.Int
-        else
-            @compileError("Range requires an unsigned integer or address endpoint"),
+        .int => blk: {
+            RangeIntContract.require(T);
+            break :blk T;
+        },
+        .@"enum" => blk: {
+            RangeAddressContract.require(T);
+            break :blk T.Int;
+        },
         else => @compileError("Range requires an unsigned integer or address endpoint"),
     };
-    comptime requireUnsignedInt(Backing);
 
     return struct {
         pub const Int = Backing;
@@ -335,20 +348,6 @@ fn RangeEndpoint(comptime T: type) type {
             return T.from(value);
         }
     };
-}
-
-fn requireUnsignedInt(comptime T: type) void {
-    const info = @typeInfo(T);
-    if (info != .int or info.int.signedness != .unsigned) {
-        @compileError("Range requires an unsigned integer type");
-    }
-}
-
-fn requireNonZeroUnsignedInt(comptime T: type) void {
-    const info = @typeInfo(T);
-    if (info != .int or info.int.signedness != .unsigned or info.int.bits == 0) {
-        @compileError("InclusiveRange requires a non-zero-width unsigned integer type");
-    }
 }
 
 pub const unit = struct {
@@ -500,5 +499,27 @@ pub const unit = struct {
         try testing.expectEqual(R.of(5, 15), try range.shiftBackward(5));
         try testing.expectError(error.Overflow, range.shiftBackward(11));
         try testing.expectError(error.Overflow, R.of(250, 255).shiftForward(1));
+    }
+
+    test "address endpoints must convert through their declared integer" {
+        const Narrow = enum(u64) {
+            _,
+
+            pub const Int = u64;
+
+            pub fn from(value: u32) @This() {
+                return @fromBackingInt(@intCast(value));
+            }
+
+            pub fn raw(self: @This()) u64 {
+                return @backingInt(self);
+            }
+        };
+        const name = @typeName(Narrow);
+
+        try testing.expectEqualStrings(
+            name ++ ".from: expected fn (u64) " ++ name ++ ", found fn (u32) " ++ name,
+            comptime RangeAddressContract.check(Narrow).?,
+        );
     }
 };

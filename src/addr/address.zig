@@ -2,6 +2,7 @@
 
 const std = @import("std");
 
+const contract = @import("meta").contract;
 const layout = @import("layout");
 const ranges = @import("ranges");
 
@@ -14,7 +15,7 @@ pub const VirtAddr = Address(VirtTag, usize);
 pub const DmaAddr = Address(DmaTag, u64);
 
 pub fn Address(comptime DomainT: type, comptime IntT: type) type {
-    comptime requireUnsignedInt(IntT);
+    contract.Int(.{ .signedness = .unsigned }).require(IntT);
 
     return enum(IntT) {
         _,
@@ -136,13 +137,6 @@ fn isThinPointer(comptime T: type) bool {
         .pointer => |pointer| pointer.size != .slice,
         else => false,
     };
-}
-
-fn requireUnsignedInt(comptime T: type) void {
-    const info = @typeInfo(T);
-    if (info != .int or info.int.signedness != .unsigned) {
-        @compileError("Address requires an unsigned integer type");
-    }
 }
 
 pub const unit = struct {

@@ -1,4 +1,0 @@
-.{
-    .id = "metrics",
-    .description = "Metric recording workloads",
-}
